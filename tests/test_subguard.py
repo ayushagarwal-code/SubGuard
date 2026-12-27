@@ -607,6 +607,23 @@ class CliSmokeTests(unittest.TestCase):
                 2,
             )
 
+    def test_cli_cp1252_stdout_does_not_crash_on_rupee(self) -> None:
+        import io
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertEqual(cli_main(["demo", "--currency", "INR", "--data-dir", tmpdir]), 0)
+            raw = io.BytesIO()
+            cp1252_out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+            with mock.patch.object(sys, "stdout", cp1252_out):
+                self.assertEqual(cli_main(["summary", "--data-dir", tmpdir]), 0)
+                self.assertEqual(cli_main(["subscriptions", "--data-dir", tmpdir]), 0)
+                self.assertEqual(cli_main(["duplicates", "--data-dir", tmpdir]), 0)
+            cp1252_out.flush()
+            decoded = raw.getvalue().decode("cp1252")
+            self.assertIn("Total Income", decoded)
+            self.assertIn("Detected Subscriptions", decoded)
+            self.assertIn("Duplicate Charge Alerts", decoded)
+
     def test_cli_version_subprocess(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-B", "-m", "subguard", "--version"],

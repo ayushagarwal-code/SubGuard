@@ -22,6 +22,17 @@ from .store import SubGuardStore
 from .web import DEFAULT_HOST, DEFAULT_PORT, run_server
 
 
+def _safe_print(text: str = "", *, file=None) -> None:
+    stream = sys.stdout if file is None else file
+    try:
+        stream.write(f"{text}\n")
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        stream.write(f"{safe}\n")
+    stream.flush()
+
+
 def _open_store(data_dir: str | None) -> SubGuardStore:
     return SubGuardStore(data_dir=data_dir)
 
@@ -35,13 +46,13 @@ def _cmd_import(args: argparse.Namespace) -> int:
         try:
             parsed = parse_statement_file(path, default_currency=fallback_curr)
         except Exception as exc:
-            print(f"[ERROR] {path.name}: {exc}", file=sys.stderr)
+            _safe_print(f"[ERROR] {path.name}: {exc}", file=sys.stderr)
             exit_code = 1
             continue
         if not parsed.transactions:
-            print(f"[WARN] {path.name}: no transactions imported.")
+            _safe_print(f"[WARN] {path.name}: no transactions imported.")
             for w in parsed.warnings:
-                print(f"       {w}")
+                _safe_print(f"       {w}")
             continue
         res = store.import_drafts(
             parsed.transactions,
@@ -50,12 +61,12 @@ def _cmd_import(args: argparse.Namespace) -> int:
             currency=parsed.detected_currency,
             skipped_rows=parsed.skipped_rows,
         )
-        print(
+        _safe_print(
             f"[OK] {res['filename']} ({res['file_type'].upper()}, {res['currency']}): "
             f"inserted={res['inserted_rows']}, duplicates={res['duplicate_rows']}, skipped={res['skipped_rows']}"
         )
         for w in parsed.warnings:
-            print(f"     note: {w}")
+            _safe_print(f"     note: {w}")
     return exit_code
 
 
@@ -73,7 +84,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         currency=curr,
         skipped_rows=parsed.skipped_rows,
     )
-    print(
+    _safe_print(
         f"[OK] Loaded fictional demo statement ({filename}): "
         f"inserted={res['inserted_rows']}, duplicates={res['duplicate_rows']}"
     )
@@ -89,17 +100,17 @@ def _cmd_summary(args: argparse.Namespace) -> int:
         txns, budgets=budgets, currency=curr, month_filter=args.month or ""
     )
     scope = summary["active_month"] or "All Months"
-    print(f"{__app_name__} Cashflow Summary ({scope}, {curr})")
-    print(f"  Transactions : {summary['transaction_count']} ({summary['debit_count']} debits, {summary['credit_count']} credits)")
-    print(f"  Total Income : {summary['total_income_fmt']}")
-    print(f"  Total Spend  : {summary['total_spend_fmt']}")
-    print(f"  Net Savings  : {summary['net_savings_fmt']}")
+    _safe_print(f"{__app_name__} Cashflow Summary ({scope}, {curr})")
+    _safe_print(f"  Transactions : {summary['transaction_count']} ({summary['debit_count']} debits, {summary['credit_count']} credits)")
+    _safe_print(f"  Total Income : {summary['total_income_fmt']}")
+    _safe_print(f"  Total Spend  : {summary['total_spend_fmt']}")
+    _safe_print(f"  Net Savings  : {summary['net_savings_fmt']}")
     if summary["savings_rate_pct"] is not None:
-        print(f"  Savings Rate : {summary['savings_rate_pct']}%")
+        _safe_print(f"  Savings Rate : {summary['savings_rate_pct']}%")
     if summary["categories"]:
-        print("\n  Category Breakdown (share total: " + str(summary["category_share_sum_pct"]) + "%):")
+        _safe_print("\n  Category Breakdown (share total: " + str(summary["category_share_sum_pct"]) + "%):")
         for c in summary["categories"]:
-            print(f"    {str(c['category']):<20} {str(c['amount_fmt']):>14}  ({c['share_pct']}%)")
+            _safe_print(f"    {str(c['category']):<20} {str(c['amount_fmt']):>14}  ({c['share_pct']}%)")
     return 0
 
 
@@ -111,7 +122,7 @@ def _cmd_subscriptions(args: argparse.Namespace) -> int:
         states=store.get_subscription_states(),
         currency=curr,
     )
-    print(
+    _safe_print(
         f"Detected Subscriptions: {subs['active_count']} active "
         f"| Monthly Burn: {subs['total_monthly_fmt']} "
         f"| Annual Burn: {subs['total_annual_fmt']} "
@@ -119,7 +130,7 @@ def _cmd_subscriptions(args: argparse.Namespace) -> int:
     )
     for item in subs["subscriptions"]:
         hike_flag = f" [HIKE +{item['price_hike_pct']}%]" if item["price_hike"] else ""
-        print(
+        _safe_print(
             f"  - {str(item['merchant']):<22} {str(item['cadence_label']):<10} "
             f"{str(item['latest_amount_fmt']):>12}  ({item['status']}){hike_flag}"
         )
@@ -130,12 +141,12 @@ def _cmd_duplicates(args: argparse.Namespace) -> int:
     store = _open_store(args.data_dir)
     curr = normalize_currency_code(args.currency) if args.currency else store.get_currency()
     dups = detect_duplicates(store.list_transactions(), currency=curr)
-    print(
+    _safe_print(
         f"Duplicate Charge Alerts: {dups['count']} "
         f"| Potential Recovery: {dups['potential_recovery_fmt']}"
     )
     for alert in dups["alerts"]:
-        print(
+        _safe_print(
             f"  - {str(alert['merchant']):<22} {str(alert['amount_fmt']):>12}  "
             f"{alert['date_first']} -> {alert['date_second']} ({alert['risk_label']})"
         )
@@ -150,11 +161,11 @@ def _cmd_export(args: argparse.Namespace) -> int:
     if args.format == "csv":
         txns = store.list_transactions(month=args.month or "")
         out_path.write_text(export_transactions_csv(txns), encoding="utf-8")
-        print(f"[OK] Exported {len(txns)} transactions to {out_path}")
+        _safe_print(f"[OK] Exported {len(txns)} transactions to {out_path}")
     else:
         report = build_full_report(store, currency=curr, month=args.month or "")
         out_path.write_text(export_summary_json(report), encoding="utf-8")
-        print(f"[OK] Exported JSON summary to {out_path}")
+        _safe_print(f"[OK] Exported JSON summary to {out_path}")
     return 0
 
 
