@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec
+.venv/
+venv/
+env/
+
+# Local databases & user statements
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+data/
+statements/
+*.csv
+*.pdf
+
+# Tooling / OS
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

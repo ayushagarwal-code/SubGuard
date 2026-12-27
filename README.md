@@ -1,0 +1,95 @@
+# SubGuard
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ayush28327/SubGuard/ci.yml?branch=main&label=CI)](https://github.com/ayush28327/SubGuard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ayush28327/SubGuard?label=Release)](https://github.com/ayush28327/SubGuard/releases)
+[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/github/license/ayush28327/SubGuard)](LICENSE)
+[![Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-10b981)](#security--privacy)
+
+**100% offline bank & UPI statement expense tracker, duplicate-charge detector, and forgotten-subscription auditor.**
+
+Drop in your bank CSV or text-based PDF statement and SubGuard runs completely on your own computer to show where your money goes, catch recurring subscriptions and price hikes (>2%), flag accidental double-charges within 48 hours, and warn when spending hits monthly category budgets — using exact `decimal.Decimal` math with zero floating-point drift.
+
+![SubGuard Dashboard](docs/screenshot.png)
+
+## Key Features
+
+- **Smart CSV & PDF Statement Parser:** Auto-detects delimiter (`,`, `;`, `\t`, `|`), encoding (`UTF-8`, `UTF-8 BOM`, `CP1252`), header aliases (`Txn Date`, `Narration`, `Particulars`, `Withdrawal`, `Deposit`, `Amount`), separate Debit/Credit columns, signed values, `DR`/`CR` suffixes, accounting parentheses, currency symbols (`₹`, `$`, `€`, `£`), European decimals, and Indian/international thousands grouping. Best-effort text PDF extraction via `pypdf` (with `PyPDF2` fallback).
+- **UPI & Bank Merchant Normalization:** Cleans noisy narrations like `UPI/6091002211/NETFLIX/netflix@axis/AutoPay` → `Netflix` and `AMZN MKTP IN*9X2K1` → `Amazon`.
+- **Exact Decimal Accounting:** Every monetary value is stored and computed as integer minor units / `decimal.Decimal` — never binary float. Category percentage shares use Hamilton's largest-remainder method so they always sum to exactly `100.0%`.
+- **SHA-256 Deduplication:** Re-uploading an overlapping or identical statement never double-counts transactions, while still preserving legitimate same-day double-charges inside the same file so the Duplicate Detector catches them.
+- **Recurring Subscription & Price Hike Detector:** Identifies weekly, biweekly, monthly, quarterly, and yearly cadences, estimates monthly and annual burn, flags >2% price hikes against prior cycle averages, and lets you mark items as *Ignored* or *Cancelled*.
+- **Duplicate / Double-Charge Detector:** Flags identical merchant + exact amount debits within 48 hours (`Same Day` / `1–2d Apart`) and totals potential recovery.
+- **Budgets, Custom Rules & Safe Exports:** Set monthly category budgets (warnings at ≥80%), save custom merchant-to-category rules, override individual transactions inline, and export formula-injection-safe CSV or exact-Decimal JSON summaries.
+- **Beginner-Friendly Dark Dashboard:** Built-in collapsible 3-step quick start guide, currency switcher (`₹` / `$` / `€` / `£`), drag-and-drop import, fictional **Alex** demo statement button, native `<svg>` cashflow chart, and confirmation modal for clearing all data.
+
+## Quick Start
+
+### Option A — Windows Standalone Executable (No Python Required)
+
+1. Download `SubGuard-windows.exe` (and optional `SubGuard-windows.exe.sha256`) from [GitHub Releases](https://github.com/ayush28327/SubGuard/releases).
+2. Double-click `SubGuard-windows.exe`.
+3. SubGuard starts locally at `http://127.0.0.1:5064` and opens in your default browser.
+
+### Option B — Run from Source (Windows / macOS / Linux)
+
+Requires **Python 3.10+**.
+
+```bash
+git clone https://github.com/ayush28327/SubGuard.git
+cd SubGuard
+pip install -e .
+subguard web
+```
+
+On Windows, you can also double-click `StartSubGuard.bat` (auto-uses `py -3` or `python`).
+
+## CLI Usage
+
+```bash
+# Load the fictional demo dataset for Alex
+subguard demo --currency INR
+
+# Import one or more CSV / PDF statements
+subguard import statement_oct.csv statement_nov.pdf --currency INR
+
+# Print cashflow summary & category shares
+subguard summary --month 2026-12
+
+# Inspect detected subscriptions, burn estimate & price hikes
+subguard subscriptions
+
+# Flag accidental duplicate / double-charges within 48 hours
+subguard duplicates
+
+# Export formula-injection-safe CSV or exact-Decimal JSON
+subguard export --format csv --output clean_transactions.csv
+subguard export --format json --output summary.json
+
+# Launch the loopback-only dashboard on a custom port
+subguard web --port 5064 --no-browser
+```
+
+Override the local SQLite location via `--data-dir <path>` or the `SUBGUARD_HOME` environment variable. Defaults:
+- Windows: `%LOCALAPPDATA%\SubGuard\subguard.sqlite3`
+- macOS / Linux: `~/.subguard/subguard.sqlite3`
+
+## Security & Privacy
+
+- **100% offline:** Zero cloud APIs, zero telemetry, zero external fonts or CDNs.
+- **Loopback only:** Defaults to and enforces loopback bind (`127.0.0.1:5064`) with a strict `Host` allowlist.
+- **Strict CSP (zero `'unsafe-inline'`):** External stylesheets and scripts only, zero inline styles, zero `innerHTML`.
+- **CSRF + Origin checks:** Every `POST`/`PUT`/`PATCH`/`DELETE` route verifies a per-session token with `hmac.compare_digest`.
+- **Safe SQLite & CSV export:** `PRAGMA trusted_schema=OFF`, parameterized SQL, and formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`) on all CSV exports.
+
+See [SECURITY.md](SECURITY.md) for details.
+
+## Running Tests
+
+```bash
+python -B -m unittest discover -s tests -v
+```
+
+## License
+
+MIT — Copyright (c) 2026 ayush28327. See [LICENSE](LICENSE).

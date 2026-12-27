@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "subguard"
+version = "1.0.0"
+description = "100% offline bank/UPI expense, duplicate-charge, and subscription tracker"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "ayush28327" }]
+keywords = ["finance", "subscriptions", "offline", "expenses", "bank-statement", "upi", "privacy"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
+dependencies = [
+    "flask>=3.0",
+    "pypdf>=4.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ayush28327/SubGuard"
+Repository = "https://github.com/ayush28327/SubGuard"
+Issues = "https://github.com/ayush28327/SubGuard/issues"
+
+[project.scripts]
+subguard = "subguard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["subguard*"]
+
+[tool.setuptools.package-data]
+subguard = ["templates/*", "static/*"]

@@ -1,0 +1,49 @@
+name: Release Windows Executable
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Run test suite before packaging
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Build SubGuard-windows.exe
+        shell: pwsh
+        run: |
+          pyinstaller --onefile --clean --name SubGuard-windows `
+            --add-data "subguard/templates;subguard/templates" `
+            --add-data "subguard/static;subguard/static" `
+            subguard_launcher.py
+          $hash = (Get-FileHash -Path "dist/SubGuard-windows.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  SubGuard-windows.exe" | Out-File -FilePath "dist/SubGuard-windows.exe.sha256" -Encoding ascii -NoNewline
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/SubGuard-windows.exe
+            dist/SubGuard-windows.exe.sha256

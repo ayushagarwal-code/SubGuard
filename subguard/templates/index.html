@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{{ app_name }} — Offline Expense &amp; Subscription Tracker</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-logo" src="{{ url_for('static', filename='favicon.svg') }}" alt="SubGuard logo" width="38" height="38">
+        <div>
+          <div class="brand-title-row">
+            <h1 class="brand-title">{{ app_name }}</h1>
+            <span class="pill pill-emerald">100% Offline</span>
+            <span class="pill pill-muted">v{{ version }}</span>
+          </div>
+          <p class="brand-sub">Local bank/UPI expense, duplicate-charge &amp; subscription tracker</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="sr-only" for="currency-select">Display currency</label>
+        <select id="currency-select" class="select-control" aria-label="Display currency">
+          {% for curr in currencies %}
+          <option value="{{ curr.code }}" {% if curr.code == active_currency %}selected{% endif %}>{{ curr.label }}</option>
+          {% endfor %}
+        </select>
+        <button type="button" id="btn-load-demo" class="btn btn-secondary">Load Demo Data</button>
+        <button type="button" id="btn-open-clear" class="btn btn-danger-outline">Clear All Data</button>
+      </div>
+    </header>
+
+    <details class="guide-box" id="beginner-guide" open>
+      <summary class="guide-summary">Quick Start Guide — 3 simple steps to audit your spending</summary>
+      <div class="guide-grid">
+        <div class="guide-step">
+          <span class="step-num">1</span>
+          <div>
+            <strong>Export your statement</strong>
+            <p>Download a CSV or text-based PDF statement from your bank or UPI app — or click <em>Load Demo Data</em> to explore safely.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">2</span>
+          <div>
+            <strong>Import locally</strong>
+            <p>Drop it into the Import tab. Files are parsed strictly on your machine and deduplicated via SHA-256 fingerprints.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">3</span>
+          <div>
+            <strong>Catch leaks &amp; hikes</strong>
+            <p>Spot recurring subscriptions, &gt;2% price hikes, accidental double-charges within 48 hours, and budget warnings.</p>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <nav class="tab-bar" role="tablist" aria-label="Dashboard sections">
+      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">Overview</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="subscriptions">
+        Subscriptions <span class="tab-badge is-hidden" id="badge-subs">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="alerts">
+        Duplicates &amp; Alerts <span class="tab-badge badge-danger is-hidden" id="badge-alerts">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="transactions">Transactions</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="budgets">Budgets &amp; Rules</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="import">Import</button>
+    </nav>
+
+    <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+
+    <main>
+      <!-- OVERVIEW TAB -->
+      <section id="panel-overview" class="tab-panel" role="tabpanel">
+        <div class="toolbar-row">
+          <div class="toolbar-left">
+            <label class="field-label" for="overview-month-filter">Period</label>
+            <select id="overview-month-filter" class="select-control">
+              <option value="">All Months</option>
+            </select>
+          </div>
+          <div class="toolbar-right">
+            <a id="link-export-csv" class="btn btn-secondary btn-sm" href="/api/export/csv">Export CSV</a>
+            <a id="link-export-json" class="btn btn-secondary btn-sm" href="/api/export/json">Export JSON</a>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi-card">
+            <span class="kpi-label">Total Spend</span>
+            <strong class="kpi-value text-rose" id="kpi-spend">—</strong>
+            <span class="kpi-meta" id="kpi-spend-meta">0 debit transactions</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Total Income</span>
+            <strong class="kpi-value text-emerald" id="kpi-income">—</strong>
+            <span class="kpi-meta" id="kpi-income-meta">0 credit transactions</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Net Savings</span>
+            <strong class="kpi-value text-indigo" id="kpi-net">—</strong>
+            <span class="kpi-meta" id="kpi-net-meta">Savings rate: —</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Est. Monthly Subscriptions</span>
+            <strong class="kpi-value text-amber" id="kpi-subs">—</strong>
+            <span class="kpi-meta" id="kpi-subs-meta">0 active · 0 price hikes</span>
+          </article>
+        </div>
+
+        <div id="overview-alert-strip" class="alert-strip is-hidden">
+          <div id="overview-alert-text"></div>
+          <button type="button" class="btn btn-sm btn-warning" id="btn-jump-alerts">Review Alerts</button>
+        </div>
+
+        <div id="empty-state" class="empty-state is-hidden">
+          <h2>No transactions yet</h2>
+          <p>Drop a bank/UPI CSV or PDF statement in the Import tab, or load our fictional demo statement for Alex to see charts, price hikes, and double-charges right away.</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary" id="btn-empty-demo">Load Demo Data</button>
+            <button type="button" class="btn btn-secondary" id="btn-empty-import">Import Statement</button>
+          </div>
+        </div>
+
+        <div id="overview-charts" class="content-grid-2">
+          <article class="card">
+            <div class="card-header">
+              <h2>Monthly Cashflow</h2>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-swatch swatch-income"></span>Income</span>
+                <span class="legend-item"><span class="legend-swatch swatch-spend"></span>Spend</span>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <svg id="cashflow-chart" class="cashflow-svg" viewBox="0 0 620 260" role="img" aria-label="Monthly income and spending bar chart"></svg>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Category Breakdown</h2>
+              <span class="muted-note" id="category-sum-note">Shares sum to 100.0%</span>
+            </div>
+            <div id="category-list" class="progress-list"></div>
+          </article>
+        </div>
+
+        <article class="card mt-16" id="top-merchants-card">
+          <div class="card-header">
+            <h2>Top Merchants</h2>
+            <span class="muted-note">Ranked by total debit spend</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Merchant</th>
+                  <th>Category</th>
+                  <th class="text-right">Transactions</th>
+                  <th class="text-right">Total Spend</th>
+                </tr>
+              </thead>
+              <tbody id="top-merchants-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- SUBSCRIPTIONS TAB -->
+      <section id="panel-subscriptions" class="tab-panel is-hidden" role="tabpanel">
+        <div class="kpi-grid">
+          <article class="kpi-card">
+            <span class="kpi-label">Active Subscriptions</span>
+            <strong class="kpi-value" id="sub-kpi-active">0</strong>
+            <span class="kpi-meta" id="sub-kpi-ignored">0 ignored · 0 cancelled</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Est. Monthly Burn</span>
+            <strong class="kpi-value text-amber" id="sub-kpi-monthly">—</strong>
+            <span class="kpi-meta">Normalized across cadences</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Est. Annual Burn</span>
+            <strong class="kpi-value text-rose" id="sub-kpi-annual">—</strong>
+            <span class="kpi-meta">Projected 12-month spend</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Price Hikes (&gt;2%)</span>
+            <strong class="kpi-value text-rose" id="sub-kpi-hikes">0</strong>
+            <span class="kpi-meta">Latest vs prior cycle average</span>
+          </article>
+        </div>
+
+        <article class="card mt-16">
+          <div class="card-header">
+            <h2>Detected Recurring Charges</h2>
+            <span class="muted-note">Weekly, biweekly, monthly, quarterly &amp; yearly patterns</span>
+          </div>
+          <div id="subscriptions-list" class="sub-grid"></div>
+        </article>
+      </section>
+
+      <!-- DUPLICATES & ALERTS TAB -->
+      <section id="panel-alerts" class="tab-panel is-hidden" role="tabpanel">
+        <div class="kpi-grid kpi-grid-3">
+          <article class="kpi-card">
+            <span class="kpi-label">Duplicate Charges (48h)</span>
+            <strong class="kpi-value text-rose" id="alert-kpi-dups">0</strong>
+            <span class="kpi-meta" id="alert-kpi-recovery">Potential recovery: —</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Subscription Price Hikes</span>
+            <strong class="kpi-value text-amber" id="alert-kpi-hikes">0</strong>
+            <span class="kpi-meta">Increase above 2% vs prior average</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Budget Warnings</span>
+            <strong class="kpi-value text-indigo" id="alert-kpi-budgets">0</strong>
+            <span class="kpi-meta">Categories at ≥80% of monthly limit</span>
+          </article>
+        </div>
+
+        <article class="card mt-16">
+          <div class="card-header">
+            <h2>Possible Double-Charges</h2>
+            <span class="muted-note">Same merchant &amp; exact amount within 48 hours</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Merchant</th>
+                  <th>Risk</th>
+                  <th>First Charge</th>
+                  <th>Repeat Charge</th>
+                  <th>Description</th>
+                  <th class="text-right">Extra Amount</th>
+                </tr>
+              </thead>
+              <tbody id="duplicates-body"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <div class="content-grid-2 mt-16">
+          <article class="card">
+            <div class="card-header">
+              <h2>Price Hike Alerts</h2>
+            </div>
+            <div id="price-hikes-list" class="alert-cards"></div>
+          </article>
+          <article class="card">
+            <div class="card-header">
+              <h2>Budget Threshold Warnings</h2>
+            </div>
+            <div id="budget-alerts-list" class="alert-cards"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TRANSACTIONS TAB -->
+      <section id="panel-transactions" class="tab-panel is-hidden" role="tabpanel">
+        <article class="card">
+          <div class="filter-bar">
+            <input type="search" id="txn-search" class="text-control" placeholder="Search merchant, narration, reference…">
+            <select id="txn-category" class="select-control">
+              <option value="">All Categories</option>
+              {% for cat in categories %}
+              <option value="{{ cat }}">{{ cat }}</option>
+              {% endfor %}
+            </select>
+            <select id="txn-direction" class="select-control">
+              <option value="">All Types</option>
+              <option value="debit">Debits</option>
+              <option value="credit">Credits</option>
+            </select>
+            <select id="txn-month" class="select-control">
+              <option value="">All Months</option>
+            </select>
+            <select id="txn-sort" class="select-control">
+              <option value="date_desc">Newest First</option>
+              <option value="date_asc">Oldest First</option>
+              <option value="amount_desc">Largest Amount</option>
+              <option value="amount_asc">Smallest Amount</option>
+              <option value="merchant_asc">Merchant A–Z</option>
+            </select>
+            <button type="button" id="btn-export-filtered-csv" class="btn btn-secondary btn-sm">Export Filtered CSV</button>
+          </div>
+          <div class="table-meta" id="txn-count-meta">Showing 0 transactions</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Merchant &amp; Narration</th>
+                  <th>Category Override</th>
+                  <th>Type</th>
+                  <th class="text-right">Amount</th>
+                  <th class="text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="transactions-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- BUDGETS & RULES TAB -->
+      <section id="panel-budgets" class="tab-panel is-hidden" role="tabpanel">
+        <div class="content-grid-2">
+          <article class="card">
+            <div class="card-header">
+              <h2>Monthly Category Budgets</h2>
+              <span class="muted-note" id="budget-month-note">Measured against latest month</span>
+            </div>
+            <form id="budget-form" class="inline-form">
+              <select id="budget-category" class="select-control" required>
+                {% for cat in categories %}
+                {% if cat != "Income" %}
+                <option value="{{ cat }}">{{ cat }}</option>
+                {% endif %}
+                {% endfor %}
+              </select>
+              <input id="budget-limit" class="text-control" type="text" inputmode="decimal" placeholder="Monthly limit (e.g. 5000)" required>
+              <button type="submit" class="btn btn-primary btn-sm">Save Budget</button>
+            </form>
+            <div id="budgets-list" class="progress-list mt-16"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Custom Merchant Rules</h2>
+              <span class="muted-note">Overrides auto-categorization</span>
+            </div>
+            <form id="rule-form" class="inline-form">
+              <input id="rule-pattern" class="text-control" type="text" placeholder="Merchant name or keyword" required>
+              <select id="rule-match-type" class="select-control">
+                <option value="exact">Exact</option>
+                <option value="contains">Contains</option>
+              </select>
+              <select id="rule-category" class="select-control" required>
+                {% for cat in categories %}
+                <option value="{{ cat }}">{{ cat }}</option>
+                {% endfor %}
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">Add Rule</button>
+            </form>
+            <div class="table-wrap mt-16">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Pattern</th>
+                    <th>Match</th>
+                    <th>Category</th>
+                    <th class="text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody id="rules-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- IMPORT TAB -->
+      <section id="panel-import" class="tab-panel is-hidden" role="tabpanel">
+        <div class="content-grid-2">
+          <article class="card">
+            <div class="card-header">
+              <h2>Upload Statement (CSV or PDF)</h2>
+              <span class="pill pill-muted">PDF: {{ pdf_backend }}</span>
+            </div>
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV or PDF statement file here or click to browse">
+              <p class="dropzone-title">Drag &amp; drop your bank or UPI statement here</p>
+              <p class="dropzone-sub">Supports CSV, TSV, TXT (UTF-8 / BOM / CP1252, comma / semicolon / tab) &amp; text-based PDFs up to 16 MB</p>
+              <input id="file-input" type="file" accept=".csv,.tsv,.txt,.pdf" class="sr-only">
+              <button type="button" id="btn-browse-file" class="btn btn-primary mt-12">Choose Statement File</button>
+            </div>
+            <div id="import-feedback" class="import-feedback is-hidden"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Try with Fictional Demo Data</h2>
+            </div>
+            <p class="muted-copy">
+              Curious before uploading your real statement? Load 4 months of fictional bank &amp; UPI data for <strong>Alex</strong> — including salary credits, recurring subscriptions, two price hikes, and two double-charge alerts.
+            </p>
+            <button type="button" id="btn-import-demo" class="btn btn-secondary mt-12">Load Fictional Demo Statement</button>
+            <div class="privacy-note mt-16">
+              <strong>Offline Privacy Guarantee</strong>
+              <ul>
+                <li>Zero cloud uploads, zero telemetry, zero external requests.</li>
+                <li>Server listens strictly on loopback (<code>127.0.0.1</code>).</li>
+                <li>Re-importing the same file skips duplicates via SHA-256 fingerprints.</li>
+              </ul>
+            </div>
+          </article>
+        </div>
+
+        <article class="card mt-16">
+          <div class="card-header">
+            <h2>Import History</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>File</th>
+                  <th>Type</th>
+                  <th>Currency</th>
+                  <th class="text-right">Inserted</th>
+                  <th class="text-right">Duplicates Skipped</th>
+                  <th class="text-right">Rows Ignored</th>
+                  <th>Imported At (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="imports-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>{{ app_name }} v{{ version }}</span>
+      <span>·</span>
+      <span>100% Local &amp; Offline</span>
+      <span>·</span>
+      <span>Exact Decimal Accounting (Zero Float Drift)</span>
+    </footer>
+  </div>
+
+  <!-- Confirmation Modal for Clear All Data -->
+  <div id="clear-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="clear-modal-title">
+    <div class="modal-card">
+      <h2 id="clear-modal-title">Clear all local SubGuard data?</h2>
+      <p class="muted-copy">This permanently removes all imported transactions, import history, budgets, custom rules, and subscription statuses from your local SQLite database.</p>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-clear" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btn-confirm-clear" class="btn btn-danger">Yes, Clear Everything</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>
