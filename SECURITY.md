@@ -25,4 +25,4 @@ SubGuard is designed to run strictly offline on your own computer:
 
 ## Reporting a Vulnerability
 
-Please do not open public issues for security vulnerabilities. Report issues privately via GitHub Security Advisories on `ayush28327/SubGuard` with reproduction steps and expected vs. actual behavior.
+Please do not open public issues for security vulnerabilities. Report issues privately via GitHub Security Advisories on `ayushagarwal-code/SubGuard` with reproduction steps and expected vs. actual behavior.
