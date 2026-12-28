@@ -9,7 +9,7 @@ description = "100% offline bank/UPI expense, duplicate-charge, and subscription
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-authors = [{ name = "ayush28327" }]
+authors = [{ name = "ayushagarwal-code" }]
 keywords = ["finance", "subscriptions", "offline", "expenses", "bank-statement", "upi", "privacy"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -29,9 +29,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ayush28327/SubGuard"
-Repository = "https://github.com/ayush28327/SubGuard"
-Issues = "https://github.com/ayush28327/SubGuard/issues"
+Homepage = "https://github.com/ayushagarwal-code/SubGuard"
+Repository = "https://github.com/ayushagarwal-code/SubGuard"
+Issues = "https://github.com/ayushagarwal-code/SubGuard/issues"
 
 [project.scripts]
 subguard = "subguard.cli:main"
