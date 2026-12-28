@@ -1,4 +1,4 @@
-"""Comprehensive test suite for SubGuard v1.1.0."""
+"""Comprehensive test suite for SubGuard v1.2.0."""
 
 from __future__ import annotations
 
@@ -518,10 +518,29 @@ class WebSecurityAndApiTests(unittest.TestCase):
         self.assertNotRegex(html, r'\bstyle\s*=')
         self.assertNotRegex(html, r'<script(?![^>]*\bsrc=)[^>]*>')
         self.assertNotRegex(html, r'\bon[a-z]+\s*=')
+        self.assertIn('/static/theme.js', html)
+        self.assertIn('data-theme="light"', html)
+        self.assertIn('id="btn-theme-toggle"', html)
 
-        app_js = (REPO_ROOT / "subguard" / "static" / "app.js").read_text(encoding="utf-8")
-        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", ".style.", "eval("):
-            self.assertNotIn(forbidden, app_js)
+        for js_name in ("app.js", "theme.js"):
+            js_src = (REPO_ROOT / "subguard" / "static" / js_name).read_text(encoding="utf-8")
+            for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", ".style.", "eval("):
+                self.assertNotIn(forbidden, js_src, f"{forbidden} found in {js_name}")
+
+        css_src = (REPO_ROOT / "subguard" / "static" / "styles.css").read_text(encoding="utf-8")
+        favicon_src = (REPO_ROOT / "subguard" / "static" / "favicon.svg").read_text(encoding="utf-8")
+        self.assertIn("prefers-reduced-motion", css_src)
+        self.assertIn('data-theme="dark"', css_src)
+        self.assertIn("tabular-nums", css_src)
+        for asset_name, content in (("index.html", html), ("styles.css", css_src), ("favicon.svg", favicon_src)):
+            self.assertNotIn("#0f172a", content.lower(), f"Generic navy found in {asset_name}")
+            self.assertNotIn("#0b1019", content.lower(), f"Old navy found in {asset_name}")
+
+        theme_resp = self.client.get("/static/theme.js", headers={"Host": "127.0.0.1:5064"})
+        try:
+            self.assertEqual(theme_resp.status_code, 200)
+        finally:
+            theme_resp.close()
 
     def test_end_to_end_api_and_upload_validation(self) -> None:
         token = self._get_csrf()
@@ -659,7 +678,7 @@ class CliSmokeTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0)
         self.assertIn(__version__, proc.stdout)
-        self.assertEqual(__version__, "1.1.0")
+        self.assertEqual(__version__, "1.2.0")
 
 
 class EncryptedPdfTests(unittest.TestCase):

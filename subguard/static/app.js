@@ -1,9 +1,22 @@
 "use strict";
 
-/* SubGuard v1.1.0 — Zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
+/* SubGuard v1.2.0 — Editorial Fintech UI, zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
 
 (function () {
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const TAB_ORDER = ["overview", "subscriptions", "alerts", "transactions", "budgets", "import"];
+  const CATEGORY_SLUG = {
+    "Bills & Utilities": "bills",
+    "Subscriptions": "subs",
+    "Shopping": "shopping",
+    "Food & Dining": "food",
+    "Travel & Transport": "travel",
+    "Entertainment": "entertainment",
+    "Health": "health",
+    "Transfers": "transfers",
+    "Income": "income",
+    "Other": "other",
+  };
   const state = {
     report: null,
     activeTab: "overview",
@@ -12,7 +25,13 @@
     includeReimbursable: false,
     searchTimer: null,
     toastTimer: null,
+    toastLeaveTimer: null,
+    lastFocusedBeforeModal: null,
   };
+
+  function categorySlug(category) {
+    return CATEGORY_SLUG[category] || "other";
+  }
 
   function getCsrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
@@ -44,13 +63,18 @@
 
   function showToast(message, kind) {
     const toast = document.getElementById("toast");
-    toast.textContent = message;
-    toast.classList.remove("is-hidden", "is-ok", "is-error");
-    toast.classList.add(kind === "error" ? "is-error" : "is-ok");
     if (state.toastTimer) clearTimeout(state.toastTimer);
+    if (state.toastLeaveTimer) clearTimeout(state.toastLeaveTimer);
+    toast.textContent = message;
+    toast.classList.remove("is-hidden", "is-ok", "is-error", "is-leaving");
+    toast.classList.add(kind === "error" ? "is-error" : "is-ok");
     state.toastTimer = setTimeout(function () {
-      toast.classList.add("is-hidden");
-    }, 3600);
+      toast.classList.add("is-leaving");
+      state.toastLeaveTimer = setTimeout(function () {
+        toast.classList.add("is-hidden");
+        toast.classList.remove("is-leaving");
+      }, 190);
+    }, 3400);
   }
 
   async function apiFetch(url, options) {
@@ -75,9 +99,21 @@
   }
 
   function switchTab(tabName) {
+    const prevIdx = TAB_ORDER.indexOf(state.activeTab);
+    const nextIdx = TAB_ORDER.indexOf(tabName);
+    const movingRight = nextIdx >= prevIdx;
     state.activeTab = tabName;
+
     document.querySelectorAll(".tab-btn").forEach(function (btn) {
-      const active = btn.getAttribute("data-tab") === tabName;
+      const name = btn.getAttribute("data-tab");
+      const active = name === tabName;
+      if (active) {
+        btn.setAttribute("data-slide-origin", movingRight ? "left" : "right");
+      } else if (name === TAB_ORDER[prevIdx]) {
+        btn.setAttribute("data-slide-origin", movingRight ? "right" : "left");
+      } else {
+        btn.removeAttribute("data-slide-origin");
+      }
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
@@ -183,15 +219,16 @@
     clearNode(svg);
 
     const W = 620;
-    const H = 260;
-    const padL = 58;
+    const H = 292;
+    const padL = 56;
     const padR = 16;
-    const padT = 20;
-    const padB = 42;
+    const padT = 28;
+    const padB = 38;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
     if (!series || series.length === 0) {
+      svg.setAttribute("aria-label", "Monthly cashflow chart: no statement data yet");
       const txt = svgEl("text", {
         x: W / 2,
         y: H / 2,
@@ -202,6 +239,13 @@
       svg.appendChild(txt);
       return;
     }
+
+    const summaryText = series
+      .map(function (pt) {
+        return pt.month + " income " + pt.income_fmt + " vs spend " + pt.spend_fmt;
+      })
+      .join("; ");
+    svg.setAttribute("aria-label", "Monthly income and spending bar chart. " + summaryText);
 
     let maxMinor = 100;
     series.forEach(function (m) {
@@ -218,10 +262,18 @@
     const chartMax = niceStep * ticks;
     for (let i = 0; i <= ticks; i++) {
       const y = padT + plotH - (plotH * i) / ticks;
-      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, class: "svg-grid" }));
+      svg.appendChild(
+        svgEl("line", {
+          x1: padL,
+          y1: y,
+          x2: W - padR,
+          y2: y,
+          class: i === 0 ? "svg-baseline" : "svg-grid",
+        })
+      );
       const tickVal = niceStep * i;
       const label = svgEl("text", {
-        x: padL - 8,
+        x: padL - 10,
         y: y + 4,
         "text-anchor": "end",
         class: "svg-axis-label",
@@ -231,20 +283,25 @@
     }
 
     const groupW = plotW / series.length;
-    const barW = Math.min(34, Math.max(10, Math.floor((groupW - 18) / 2)));
+    const barW = Math.min(34, Math.max(12, Math.floor((groupW - 26) / 2)));
+    const showDirectLabels = series.length <= 6;
 
     series.forEach(function (pt, idx) {
       const centerX = padL + groupW * idx + groupW / 2;
       const incH = Math.max(pt.income_minor > 0 ? 2 : 0, Math.round((pt.income_minor * plotH) / chartMax));
       const spdH = Math.max(pt.spend_minor > 0 ? 2 : 0, Math.round((pt.spend_minor * plotH) / chartMax));
+      const incX = centerX - barW - 4;
+      const spdX = centerX + 4;
+      const incY = padT + plotH - incH;
+      const spdY = padT + plotH - spdH;
 
       const incRect = svgEl("rect", {
-        x: centerX - barW - 2,
-        y: padT + plotH - incH,
+        x: incX,
+        y: incY,
         width: barW,
         height: incH,
-        rx: 4,
-        class: "svg-bar-income",
+        rx: 3,
+        class: "svg-bar svg-bar-income",
       });
       const incTitle = svgEl("title");
       incTitle.textContent = pt.month + " Income: " + pt.income_fmt;
@@ -252,21 +309,44 @@
       svg.appendChild(incRect);
 
       const spdRect = svgEl("rect", {
-        x: centerX + 2,
-        y: padT + plotH - spdH,
+        x: spdX,
+        y: spdY,
         width: barW,
         height: spdH,
-        rx: 4,
-        class: "svg-bar-spend",
+        rx: 3,
+        class: "svg-bar svg-bar-spend",
       });
       const spdTitle = svgEl("title");
       spdTitle.textContent = pt.month + " Spend: " + pt.spend_fmt;
       spdRect.appendChild(spdTitle);
       svg.appendChild(spdRect);
 
+      if (showDirectLabels) {
+        if (pt.income_minor > 0) {
+          const incLbl = svgEl("text", {
+            x: incX + barW / 2,
+            y: incY - 7,
+            "text-anchor": "middle",
+            class: "svg-value-label",
+          });
+          incLbl.textContent = formatCompactAxisLabel(pt.income_minor, symbol);
+          svg.appendChild(incLbl);
+        }
+        if (pt.spend_minor > 0) {
+          const spdLbl = svgEl("text", {
+            x: spdX + barW / 2,
+            y: spdY - 7,
+            "text-anchor": "middle",
+            class: "svg-value-label",
+          });
+          spdLbl.textContent = formatCompactAxisLabel(pt.spend_minor, symbol);
+          svg.appendChild(spdLbl);
+        }
+      }
+
       const mLabel = svgEl("text", {
         x: centerX,
-        y: H - 16,
+        y: H - 14,
         "text-anchor": "middle",
         class: "svg-axis-label",
       });
@@ -287,35 +367,41 @@
     }
 
     summary.categories.forEach(function (cat) {
+      const slug = categorySlug(cat.category);
       const row = el("div", "progress-row");
       const meta = el("div", "progress-meta");
-      const title = el("span", "progress-title", cat.category);
+      const title = el("span", "progress-title");
+      title.appendChild(el("span", "cat-dot dot-cat-" + slug));
+      title.appendChild(el("span", "", cat.category));
 
       if (cat.budget_status === "over") {
-        title.appendChild(el("span", "pill pill-rose", "Over Budget"));
+        title.appendChild(el("span", "pill pill-crimson", "Over Budget"));
       } else if (cat.budget_status === "warning") {
         title.appendChild(el("span", "pill pill-amber", "Near Limit"));
       }
 
-      const vals = el("span", "progress-values", cat.amount_fmt + " · " + cat.share_pct + "%");
+      const vals = el("span", "progress-values mono-num", cat.amount_fmt + " · " + cat.share_pct + "%");
       meta.appendChild(title);
       meta.appendChild(vals);
 
       const bar = document.createElement("progress");
       bar.className = "bar";
-      if (cat.budget_status === "over") bar.classList.add("bar-over");
-      else if (cat.budget_status === "warning") bar.classList.add("bar-warning");
-      else if (cat.budget_status === "ok") bar.classList.add("bar-ok");
+      if (cat.budget_status === "over") {
+        bar.classList.add("bar-over");
+      } else {
+        bar.classList.add("bar-cat-" + slug);
+      }
       bar.setAttribute("max", "100");
       bar.setAttribute("value", cat.share_pct);
+      bar.setAttribute("aria-label", cat.category + " share " + cat.share_pct + "%");
 
       const sub = el("div", "progress-sub");
-      sub.appendChild(el("span", "", cat.count + (cat.count === 1 ? " transaction" : " transactions")));
+      sub.appendChild(el("span", "mono-num", cat.count + (cat.count === 1 ? " transaction" : " transactions")));
       if (cat.budget_limit_fmt) {
         sub.appendChild(
           el(
             "span",
-            "",
+            "mono-num",
             cat.budget_month + " budget: " + cat.budget_spend_fmt + " / " + cat.budget_limit_fmt + " (" + cat.budget_pct_used + "%)"
           )
         );
@@ -355,7 +441,7 @@
     const labelSpan = el("span", "muted-note", "Total spend change");
     const valSpan = el(
       "strong",
-      mom.total_status === "up" ? "text-rose mono-num" : mom.total_status === "down" ? "text-emerald mono-num" : "mono-num",
+      mom.total_status === "up" ? "text-crimson mono-num" : mom.total_status === "down" ? "text-emerald mono-num" : "mono-num",
       mom.total_delta_fmt + pctText
     );
     bar.appendChild(labelSpan);
@@ -366,7 +452,7 @@
       const left = el("div", "mom-left");
       const arrowCls =
         row.status === "up" || row.status === "new"
-          ? "pill pill-rose"
+          ? "pill pill-crimson"
           : row.status === "down" || row.status === "stopped"
           ? "pill pill-emerald"
           : "pill pill-muted";
@@ -377,7 +463,7 @@
       const pctStr = row.delta_pct !== null && row.status !== "new" && row.status !== "stopped" ? " (" + row.delta_pct + "%)" : "";
       const deltaCls =
         row.status === "up" || row.status === "new"
-          ? "text-rose mono-num"
+          ? "text-crimson mono-num"
           : row.status === "down" || row.status === "stopped"
           ? "text-emerald mono-num"
           : "muted-note mono-num";
@@ -422,25 +508,28 @@
     if (!merchants || merchants.length === 0) {
       const tr = el("tr");
       const td = el("td", "muted-note", "No debit merchants yet.");
-      td.colSpan = 5;
+      td.colSpan = 6;
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
     }
-    merchants.forEach(function (m) {
+    merchants.forEach(function (m, idx) {
+      const slug = categorySlug(m.category);
       const tr = el("tr");
+      tr.appendChild(el("td", "col-rank mono-num", String(idx + 1)));
       tr.appendChild(el("td", "cell-primary", m.merchant));
       const catTd = el("td");
-      catTd.appendChild(el("span", "pill pill-muted", m.category));
+      catTd.appendChild(el("span", "pill pill-cat-" + slug, m.category));
       tr.appendChild(catTd);
       tr.appendChild(el("td", "text-right mono-num", m.count));
 
       const shareTd = el("td", "text-right");
       const shareWrap = el("div", "share-cell");
       const shareBar = document.createElement("progress");
-      shareBar.className = "bar bar-slim";
+      shareBar.className = "bar bar-slim bar-share";
       shareBar.setAttribute("max", "100");
       shareBar.setAttribute("value", m.share_pct || "0");
+      shareBar.setAttribute("aria-label", m.merchant + " spend share " + (m.share_pct || "0.0") + "%");
       shareWrap.appendChild(shareBar);
       shareWrap.appendChild(el("span", "mono-num muted-note", (m.share_pct || "0.0") + "%"));
       shareTd.appendChild(shareWrap);
@@ -464,8 +553,8 @@
 
     const netEl = document.getElementById("kpi-net");
     netEl.textContent = s.net_savings_fmt;
-    netEl.classList.remove("text-emerald", "text-rose", "text-indigo");
-    netEl.classList.add(s.net_savings_minor > 0 ? "text-emerald" : s.net_savings_minor < 0 ? "text-rose" : "text-indigo");
+    netEl.classList.remove("text-emerald", "text-crimson", "text-indigo");
+    netEl.classList.add(s.net_savings_minor > 0 ? "text-emerald" : s.net_savings_minor < 0 ? "text-crimson" : "text-indigo");
     document.getElementById("kpi-net-meta").textContent =
       s.savings_rate_pct !== null ? "Savings rate: " + s.savings_rate_pct + "%" : "Savings rate: —";
 
@@ -584,7 +673,7 @@
         const bottom = el("div", "timeline-item-bottom");
         bottom.appendChild(el("span", "muted-note mono-num", ev.due_date + " · " + ev.cadence_label));
         const pills = el("span", "inline-pills");
-        if (ev.price_hike) pills.appendChild(el("span", "pill pill-rose", "Hiked"));
+        if (ev.price_hike) pills.appendChild(el("span", "pill pill-crimson", "Hiked"));
         pills.appendChild(el("span", ev.due_soon ? "pill pill-amber" : "pill pill-muted", ev.due_soon ? "Due Soon · " + ev.due_label : ev.due_label));
         bottom.appendChild(pills);
         card.appendChild(top);
@@ -648,14 +737,14 @@
       titleBox.appendChild(el("div", "sub-title", sub.merchant));
       const pills = el("div", "sub-pills");
       pills.appendChild(el("span", "pill pill-indigo", sub.cadence_label));
-      pills.appendChild(el("span", "pill pill-muted", sub.category));
+      pills.appendChild(el("span", "pill pill-cat-" + categorySlug(sub.category), sub.category));
       if (sub.status === "ignored") {
         pills.appendChild(el("span", "pill pill-muted", "Ignored"));
       } else if (sub.status === "cancelled") {
         pills.appendChild(el("span", "pill pill-emerald", "Cancelled"));
       }
       if (sub.price_hike) {
-        pills.appendChild(el("span", "pill pill-rose", "Price Hike +" + sub.price_hike_pct + "%"));
+        pills.appendChild(el("span", "pill pill-crimson", "Price Hike +" + sub.price_hike_pct + "%"));
       }
       titleBox.appendChild(pills);
 
@@ -732,13 +821,13 @@
         const left = el("div");
         const head = el("div", "inline-pills");
         head.appendChild(el("strong", "", a.merchant));
-        head.appendChild(el("span", "pill pill-muted", a.category));
-        head.appendChild(el("span", "pill pill-indigo", a.account_label));
+        head.appendChild(el("span", "pill pill-cat-" + categorySlug(a.category), a.category));
+        head.appendChild(el("span", "pill pill-teal", a.account_label));
         left.appendChild(head);
         left.appendChild(el("div", "muted-note", a.txn_date + " · " + a.explanation));
         const right = el("div", "renewal-right");
-        right.appendChild(el("strong", "mono-num text-rose", a.amount_fmt));
-        right.appendChild(el("span", "pill pill-rose", a.multiplier + "× median"));
+        right.appendChild(el("strong", "mono-num text-crimson", a.amount_fmt));
+        right.appendChild(el("span", "pill pill-crimson", a.multiplier + "× median"));
         item.appendChild(left);
         item.appendChild(right);
         anomList.appendChild(item);
@@ -759,13 +848,13 @@
         tr.appendChild(el("td", "cell-primary", a.merchant));
         const rTd = el("td");
         rTd.appendChild(
-          el("span", a.risk_level === "high" ? "pill pill-rose" : "pill pill-amber", a.risk_label)
+          el("span", a.risk_level === "high" ? "pill pill-crimson" : "pill pill-amber", a.risk_label)
         );
         tr.appendChild(rTd);
         tr.appendChild(el("td", "mono-num", a.date_first));
         tr.appendChild(el("td", "mono-num", a.date_second));
         tr.appendChild(el("td", "cell-sub", (a.descriptions && a.descriptions[1]) || ""));
-        tr.appendChild(el("td", "text-right mono-num text-rose cell-primary", a.amount_fmt));
+        tr.appendChild(el("td", "text-right mono-num text-crimson cell-primary", a.amount_fmt));
         tbody.appendChild(tr);
       });
     }
@@ -787,7 +876,7 @@
           )
         );
         item.appendChild(left);
-        item.appendChild(el("span", "pill pill-rose", "+" + h.price_hike_pct + "%"));
+        item.appendChild(el("span", "pill pill-crimson", "+" + h.price_hike_pct + "%"));
         hikesList.appendChild(item);
       });
     }
@@ -813,7 +902,7 @@
         );
         item.appendChild(left);
         item.appendChild(
-          el("span", b.status === "over" ? "pill pill-rose" : "pill pill-amber", b.pct_used + "%")
+          el("span", b.status === "over" ? "pill pill-crimson" : "pill pill-amber", b.pct_used + "%")
         );
         budgetAlertsList.appendChild(item);
       });
@@ -835,13 +924,13 @@
         const row = el("div", "progress-row");
         const meta = el("div", "progress-meta");
         const title = el("span", "progress-title", b.category);
-        if (b.status === "over") title.appendChild(el("span", "pill pill-rose", "Over"));
+        if (b.status === "over") title.appendChild(el("span", "pill pill-crimson", "Over"));
         else if (b.status === "warning") title.appendChild(el("span", "pill pill-amber", "Warning"));
         else title.appendChild(el("span", "pill pill-emerald", "On Track"));
 
         const right = el("div", "toolbar-right");
-        right.appendChild(el("span", "progress-values", b.spend_fmt + " / " + b.limit_fmt));
-        const delBtn = el("button", "btn btn-danger-outline btn-sm", "Remove");
+        right.appendChild(el("span", "progress-values mono-num", b.spend_fmt + " / " + b.limit_fmt));
+        const delBtn = el("button", "btn btn-ghost-danger btn-sm", "Remove");
         delBtn.type = "button";
         delBtn.addEventListener("click", async function () {
           try {
@@ -889,10 +978,10 @@
         mTd.appendChild(el("span", "pill pill-muted", r.match_type));
         tr.appendChild(mTd);
         const cTd = el("td");
-        cTd.appendChild(el("span", "pill pill-indigo", r.category));
+        cTd.appendChild(el("span", "pill pill-cat-" + categorySlug(r.category), r.category));
         tr.appendChild(cTd);
         const actTd = el("td", "text-right");
-        const del = el("button", "btn btn-danger-outline btn-sm", "Delete");
+        const del = el("button", "btn btn-ghost-danger btn-sm", "Delete");
         del.type = "button";
         del.addEventListener("click", async function () {
           try {
@@ -1003,7 +1092,7 @@
         const titleRow = el("div", "inline-pills");
         titleRow.appendChild(el("span", "cell-primary", txn.merchant));
         if (txn.is_reimbursable) titleRow.appendChild(el("span", "pill pill-amber", "Reimbursable"));
-        if (txn.is_transfer) titleRow.appendChild(el("span", "pill pill-indigo", "Self-Transfer"));
+        if (txn.is_transfer) titleRow.appendChild(el("span", "pill pill-teal", "Self-Transfer"));
         descTd.appendChild(titleRow);
         const subLine = el("div", "cell-sub", txn.description);
         subLine.title = txn.description;
@@ -1090,7 +1179,7 @@
         dirTd.appendChild(
           el(
             "span",
-            txn.direction === "credit" ? "pill pill-emerald" : "pill pill-rose",
+            txn.direction === "credit" ? "pill pill-emerald" : "pill pill-crimson",
             txn.direction === "credit" ? "Credit" : "Debit"
           )
         );
@@ -1100,13 +1189,13 @@
         const prefix = txn.direction === "credit" ? "+" : "-";
         const amtTd = el(
           "td",
-          "text-right mono-num cell-primary " + (txn.direction === "credit" ? "text-emerald" : "text-rose"),
+          "text-right mono-num cell-primary " + (txn.direction === "credit" ? "text-emerald" : "text-crimson"),
           prefix + sym + txn.amount
         );
         tr.appendChild(amtTd);
 
         const actTd = el("td", "text-right");
-        const delBtn = el("button", "btn btn-danger-outline btn-sm", "Delete");
+        const delBtn = el("button", "btn btn-ghost-danger btn-sm", "Delete");
         delBtn.type = "button";
         delBtn.addEventListener("click", async function () {
           try {
@@ -1152,6 +1241,7 @@
   }
 
   async function handleDemoLoad() {
+    const startTab = state.activeTab;
     try {
       const curr = document.getElementById("currency-select").value;
       const res = await apiFetch("/api/demo", {
@@ -1165,7 +1255,9 @@
         "ok"
       );
       await loadDashboard();
-      switchTab("overview");
+      if (state.activeTab === startTab) {
+        switchTab("overview");
+      }
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -1289,14 +1381,28 @@
     });
 
     const modal = document.getElementById("clear-modal");
-    document.getElementById("btn-open-clear").addEventListener("click", function () {
+    const cancelClearBtn = document.getElementById("btn-cancel-clear");
+    function openModal() {
+      state.lastFocusedBeforeModal = document.activeElement;
       modal.classList.remove("is-hidden");
-    });
-    document.getElementById("btn-cancel-clear").addEventListener("click", function () {
+      if (cancelClearBtn) cancelClearBtn.focus();
+    }
+    function closeModal() {
       modal.classList.add("is-hidden");
-    });
+      if (state.lastFocusedBeforeModal && typeof state.lastFocusedBeforeModal.focus === "function") {
+        state.lastFocusedBeforeModal.focus();
+      }
+      state.lastFocusedBeforeModal = null;
+    }
+    document.getElementById("btn-open-clear").addEventListener("click", openModal);
+    cancelClearBtn.addEventListener("click", closeModal);
     modal.addEventListener("click", function (evt) {
-      if (evt.target === modal) modal.classList.add("is-hidden");
+      if (evt.target === modal) closeModal();
+    });
+    document.addEventListener("keydown", function (evt) {
+      if (evt.key === "Escape" && !modal.classList.contains("is-hidden")) {
+        closeModal();
+      }
     });
     document.getElementById("btn-confirm-clear").addEventListener("click", async function () {
       try {
@@ -1305,7 +1411,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ confirm: true }),
         });
-        modal.classList.add("is-hidden");
+        closeModal();
         state.overviewMonth = "";
         state.overviewAccount = "";
         state.includeReimbursable = false;

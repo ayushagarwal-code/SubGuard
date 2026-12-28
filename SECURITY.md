@@ -7,7 +7,7 @@ SubGuard is designed to run strictly offline on your own computer:
 - **Loopback-only binding:** The web server refuses non-loopback hosts and defaults to `127.0.0.1:5064`.
 - **DNS-rebinding mitigation:** Incoming requests must match an explicit `Host` allowlist.
 - **CSRF & origin enforcement:** All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) require a per-session token compared with `hmac.compare_digest` plus same-origin checks.
-- **Strict Content Security Policy:** `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` — zero `'unsafe-inline'`.
+- **Strict Content Security Policy:** `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` — zero `'unsafe-inline'` (including the zero-FOUC `/static/theme.js` theme toggle script).
 - **DOM XSS prevention:** Frontend builds all elements via `document.createElement` and `textContent` (zero `innerHTML`).
 - **Cookie & framing hardening:** Session cookies set `HttpOnly` and `SameSite=Strict`; responses set `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
 - **SQLite hardening:** `PRAGMA trusted_schema=OFF`, `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, and strictly parameterized queries.
@@ -19,7 +19,8 @@ SubGuard is designed to run strictly offline on your own computer:
 
 | Version | Supported |
 | ------- | --------- |
-| 1.1.x   | Yes       |
+| 1.2.x   | Yes       |
+| 1.1.x   | Security fixes only |
 | 1.0.x   | Security fixes only |
 
 ## Reporting a Vulnerability

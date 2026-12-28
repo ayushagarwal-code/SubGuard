@@ -24,7 +24,7 @@ Drop in your bank CSV or text-based PDF statement and SubGuard runs completely o
 - **Recurring Subscription & Price Hike Detector:** Identifies weekly, biweekly, monthly, quarterly, and yearly cadences, estimates monthly and annual burn, flags >2% price hikes against prior cycle averages, and lets you mark items as *Ignored* or *Cancelled*.
 - **Duplicate / Double-Charge Detector:** Flags identical merchant + exact amount debits within 48 hours (`Same Day` / `1–2d Apart`) and totals potential recovery.
 - **Budgets, Custom Rules & Safe Exports:** Set monthly category budgets (warnings at ≥80%), save custom merchant-to-category rules, override individual transactions inline, and export formula-injection-safe CSV or exact-Decimal JSON summaries.
-- **Beginner-Friendly Dark Dashboard:** Built-in collapsible 3-step quick start guide, currency switcher (`₹` / `$` / `€` / `£`), drag-and-drop import, fictional **Alex** demo statement button, native `<svg>` cashflow chart, and confirmation modal for clearing all data.
+- **Editorial Light & Dark Fintech Dashboard:** Mercury/Stripe-inspired Warm Ivory Light default with live True Charcoal Dark toggle (`theme.js`, zero FOUC, zero inline JS), semantic colour palette across charts and category bars, collapsible 3-step quick start strip, currency switcher (`₹` / `$` / `€` / `£`), drag-and-drop import, fictional **Alex** demo statement button, native `<svg>` cashflow chart, smooth reduced-motion-safe transitions, and accessible confirmation modal for clearing all data.
 
 ## Quick Start
 

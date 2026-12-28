@@ -4,6 +4,18 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-28
+
+### Changed
+- **Editorial Fintech Clarity Redesign (Warm Ivory Light + True Charcoal Dark):** Replaced the dark-navy box-in-box dashboard with a refined, minimal, colourful Mercury/Stripe-inspired interface. Warm Ivory Light (`#fafaf8` canvas, `#ffffff` ledger surface, `#f2f1ed` soft inset) is now the default, paired with a True Charcoal Dark mode (`#101114` canvas, `#17191d` surface, `#1f2228` inset) — zero `#0f172a` navy anywhere.
+- **Rich Semantic Colour Palette & Category Colours:** Forest Emerald (income, savings, positive bars), Coral Crimson (spend, over-budget, double-charges), Royal Indigo (primary focus, active tab underline, subscriptions), Warm Amber (renewals `≤14d`, price hikes, `>2.5×` anomalies), and Sky Teal (top-merchant share bars, accounts, self-transfers), plus distinct harmonious colours per category breakdown bar and pill.
+- **De-Cluttered Editorial Layout:** Clean single-row header with refined geometric shield-ledger SVG mark, hairline-separated 4-column KPI strips with `2.5px` coloured top accent rules, calm collapsible `Quick Start` strip, directional sliding underline tab bar with coloured dot hints, open horizontal-hairline ledger tables and lists, strict `tabular-nums` on every monetary figure/percentage/date/column, and uniform `1.5px`-stroke inline SVG icons (zero emojis as structural icons).
+- **Live Light / Dark Theme Toggle (CSP-Strict):** Same-origin external `/static/theme.js` in `<head>` applies `data-theme="light"|"dark"` before paint from `localStorage` (zero FOUC, zero inline `<script>`).
+- **60fps Pure CSS Motion System & Accessibility:** GPU-composited `transform`/`opacity` choreography (`panelEnter`, staggered KPI reveals, `barGrowY`/`barGrowX` chart reveals, tactile `:active` scale, toast slide-in/out, directional tab underline glide, modal scale-in + Escape focus return), crisp `:focus-visible` rings in both themes, and full `@media (prefers-reduced-motion: reduce)` support.
+
+### Security
+- Kept strict CSP free of `'unsafe-inline'`, zero inline `<script>`, zero `style=` HTML attributes, zero `.style.` JS mutations, and zero `innerHTML` across both `app.js` and `theme.js`.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
