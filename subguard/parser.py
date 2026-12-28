@@ -45,6 +45,44 @@ class TransactionDraft:
     currency: str
     source_line: int = 0
     reference: str = ""
+    account_label: str = ""
+    is_reimbursable: bool = False
+
+
+class PdfPasswordRequiredError(ValueError):
+    """Raised when an encrypted PDF requires a user password."""
+
+
+class PdfPasswordError(ValueError):
+    """Raised when the supplied PDF password fails decryption."""
+
+
+MAX_PDF_PASSWORD_LENGTH = 256
+
+
+def _scrub_secret(text: str, secret: str | None) -> str:
+    """Remove any accidental occurrence of a transient password from error/warning text."""
+    if not text or not secret:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
+def _is_unsupported_encryption_error(exc: Exception) -> bool:
+    if isinstance(exc, NotImplementedError):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "only algorithm",
+            "unsupported",
+            "cryptography",
+            "aes",
+            "unknown filter",
+            "security handler",
+            "dependency",
+        )
+    )
 
 
 @dataclass
@@ -706,12 +744,25 @@ _PDF_TRAILING_AMOUNT_RE = re.compile(
 )
 
 
-def parse_pdf_bytes(data: bytes, default_currency: str = "INR") -> ParseResult:
-    """Extract transactions from a text-based PDF bank statement (best effort)."""
+def parse_pdf_bytes(
+    data: bytes,
+    default_currency: str = "INR",
+    pdf_password: str | None = None,
+) -> ParseResult:
+    """Extract transactions from a text-based PDF bank statement (best effort).
+
+    Any supplied pdf_password is used strictly in memory and never stored, logged,
+    or echoed in warnings or error messages.
+    """
     if _PdfReader is None:
         raise RuntimeError(
             "PDF parsing requires pypdf (or PyPDF2). Install with: pip install pypdf"
         )
+
+    pwd = pdf_password if pdf_password is not None else ""
+    if len(pwd) > MAX_PDF_PASSWORD_LENGTH:
+        pwd = ""
+        raise ValueError(f"PDF password is too long (max {MAX_PDF_PASSWORD_LENGTH} characters).")
 
     fallback_curr = normalize_currency_code(default_currency)
     result = ParseResult(detected_currency=fallback_curr, detected_delimiter="pdf", file_type="pdf")
@@ -719,26 +770,76 @@ def parse_pdf_bytes(data: bytes, default_currency: str = "INR") -> ParseResult:
     try:
         reader = _PdfReader(io.BytesIO(data))
     except Exception as exc:
-        raise ValueError(f"Could not read PDF file: {exc}") from exc
-
-    if getattr(reader, "is_encrypted", False):
-        try:
-            decrypt_res = reader.decrypt("")
-            if not decrypt_res:
-                raise ValueError("PDF is password-protected; export an unlocked PDF or CSV.")
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise ValueError("PDF is password-protected; export an unlocked PDF or CSV.") from exc
+        safe_msg = _scrub_secret(str(exc), pwd)
+        pwd = ""
+        raise ValueError(f"Could not read PDF file: {safe_msg}") from None
 
     all_lines: list[str] = []
-    for page_idx, page in enumerate(reader.pages, start=1):
+    try:
+        if getattr(reader, "is_encrypted", False):
+            try:
+                if pwd:
+                    decrypt_res = reader.decrypt(pwd)
+                    if int(decrypt_res) == 0:
+                        raise PdfPasswordError(
+                            "Incorrect PDF password. Please double-check and try again "
+                            "(the password was not saved)."
+                        )
+                else:
+                    decrypt_res = reader.decrypt("")
+                    if int(decrypt_res) == 0:
+                        raise PdfPasswordRequiredError(
+                            "This PDF is password-protected. Enter the PDF password to unlock "
+                            "it locally (passwords are never saved)."
+                        )
+            except (PdfPasswordError, PdfPasswordRequiredError):
+                raise
+            except Exception as exc:
+                if _is_unsupported_encryption_error(exc):
+                    raise ValueError(
+                        "This PDF uses an unsupported encryption method. "
+                        "Export an unlocked PDF or CSV from your bank instead."
+                    ) from None
+                raise ValueError(
+                    "Could not unlock this PDF. Check the password or export an unlocked PDF/CSV."
+                ) from None
+
         try:
-            page_text = page.extract_text() or ""
+            pages = list(reader.pages)
         except Exception as exc:
-            result.warnings.append(f"Could not extract text from PDF page {page_idx}: {exc}")
-            continue
-        all_lines.extend(page_text.splitlines())
+            if _is_unsupported_encryption_error(exc):
+                raise ValueError(
+                    "This PDF uses an unsupported encryption method. "
+                    "Export an unlocked PDF or CSV from your bank instead."
+                ) from None
+            if "decrypt" in str(exc).lower():
+                raise PdfPasswordRequiredError(
+                    "This PDF is password-protected. Enter the PDF password to unlock "
+                    "it locally (passwords are never saved)."
+                ) from None
+            raise ValueError(
+                f"Could not read PDF pages: {_scrub_secret(str(exc), pwd)}"
+            ) from None
+
+        for page_idx, page in enumerate(pages, start=1):
+            try:
+                page_text = page.extract_text() or ""
+            except Exception as exc:
+                if _is_unsupported_encryption_error(exc):
+                    raise ValueError(
+                        "This PDF uses an unsupported encryption method. "
+                        "Export an unlocked PDF or CSV from your bank instead."
+                    ) from None
+                safe_err = _scrub_secret(str(exc), pwd)
+                result.warnings.append(
+                    f"Could not extract text from PDF page {page_idx}: {safe_err}"
+                )
+                continue
+            all_lines.extend(page_text.splitlines())
+    finally:
+        # Drop local reference immediately so the password never lingers.
+        pwd = ""
+        pdf_password = None
 
     full_text = "\n".join(all_lines)
     detected_curr = detect_currency_from_text(full_text, fallback=fallback_curr)
@@ -844,23 +945,35 @@ def parse_pdf_bytes(data: bytes, default_currency: str = "INR") -> ParseResult:
 
 
 def parse_statement_bytes(
-    filename: str, data: bytes, default_currency: str = "INR"
+    filename: str,
+    data: bytes,
+    default_currency: str = "INR",
+    pdf_password: str | None = None,
 ) -> ParseResult:
     """Auto-route CSV/TSV/TXT vs PDF statement bytes by extension or magic header."""
     ext = Path(filename or "").suffix.lower()
     is_pdf = ext == ".pdf" or data.lstrip()[:5] == b"%PDF-"
     if is_pdf:
-        return parse_pdf_bytes(data, default_currency=default_currency)
+        return parse_pdf_bytes(
+            data, default_currency=default_currency, pdf_password=pdf_password
+        )
     return parse_csv_bytes(data, default_currency=default_currency)
 
 
-def parse_statement_file(path: str | Path, default_currency: str = "INR") -> ParseResult:
+def parse_statement_file(
+    path: str | Path,
+    default_currency: str = "INR",
+    pdf_password: str | None = None,
+) -> ParseResult:
     """Read and parse a local CSV or PDF bank statement file."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Statement file not found: {file_path}")
     return parse_statement_bytes(
-        file_path.name, file_path.read_bytes(), default_currency=default_currency
+        file_path.name,
+        file_path.read_bytes(),
+        default_currency=default_currency,
+        pdf_password=pdf_password,
     )
 
 
@@ -1059,3 +1172,161 @@ def generate_demo_csv(currency: str = "INR") -> str:
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerows(rows)
     return buf.getvalue()
+
+
+def generate_demo_bundle(currency: str = "INR") -> list[tuple[str, list[TransactionDraft]]]:
+    """Generate a rich multi-account fictional demo dataset for Alex (v1.1.0).
+
+    Includes:
+    - Main Checking (salary, rent, subscriptions w/ 2 price hikes, utilities, self-transfers out)
+    - Rewards Credit Card (shopping w/ unusual spend spike, double-charges, client reimbursable)
+    - Savings Vault (matching internal self-transfers in from Main Checking)
+    """
+    code = normalize_currency_code(currency)
+    base_csv = generate_demo_csv(code)
+    base_parsed = parse_csv_bytes(base_csv.encode("utf-8"), default_currency=code)
+
+    card_merchants = {"Amazon", "Amazon Refund", "BlueToken Coffee", "QuickRide Cab", "Swiggy", "Zomato"}
+    checking_drafts: list[TransactionDraft] = []
+    card_drafts: list[TransactionDraft] = []
+    for d in base_parsed.transactions:
+        if d.merchant in card_merchants:
+            card_drafts.append(
+                TransactionDraft(
+                    txn_date=d.txn_date,
+                    description=d.description,
+                    merchant=d.merchant,
+                    amount_minor=d.amount_minor,
+                    direction=d.direction,
+                    currency=d.currency,
+                    source_line=d.source_line,
+                    reference=d.reference,
+                    account_label="Rewards Credit Card",
+                )
+            )
+        else:
+            checking_drafts.append(
+                TransactionDraft(
+                    txn_date=d.txn_date,
+                    description=d.description,
+                    merchant=d.merchant,
+                    amount_minor=d.amount_minor,
+                    direction=d.direction,
+                    currency=d.currency,
+                    source_line=d.source_line,
+                    reference=d.reference,
+                    account_label="Main Checking",
+                )
+            )
+
+    extras: dict[str, dict[str, int]] = {
+        "INR": {
+            "sweep": 1500000,
+            "shop_small_1": 69900,
+            "shop_small_2": 84900,
+            "shop_spike": 649900,
+            "client_flight": 845000,
+        },
+        "USD": {
+            "sweep": 65000,
+            "shop_small_1": 2499,
+            "shop_small_2": 2999,
+            "shop_spike": 24999,
+            "client_flight": 38500,
+        },
+        "EUR": {
+            "sweep": 55000,
+            "shop_small_1": 2250,
+            "shop_small_2": 2790,
+            "shop_spike": 21900,
+            "client_flight": 32000,
+        },
+        "GBP": {
+            "sweep": 45000,
+            "shop_small_1": 1899,
+            "shop_small_2": 2350,
+            "shop_spike": 18999,
+            "client_flight": 27500,
+        },
+    }
+    ex = extras[code]
+    savings_drafts: list[TransactionDraft] = []
+
+    for month_str, tag in (("2026-10", "2610"), ("2026-11", "2611"), ("2026-12", "2612")):
+        checking_drafts.append(
+            TransactionDraft(
+                txn_date=f"{month_str}-04",
+                description="IMPS/INTERNAL TRANSFER TO SAVINGS VAULT",
+                merchant="Savings Vault",
+                amount_minor=ex["sweep"],
+                direction="debit",
+                currency=code,
+                reference=f"TRF{tag}A",
+                account_label="Main Checking",
+            )
+        )
+        savings_drafts.append(
+            TransactionDraft(
+                txn_date=f"{month_str}-04",
+                description="IMPS/FROM MAIN CHECKING ACCOUNT",
+                merchant="Main Checking",
+                amount_minor=ex["sweep"],
+                direction="credit",
+                currency=code,
+                reference=f"TRF{tag}B",
+                account_label="Savings Vault",
+            )
+        )
+
+    # Extra Shopping debits so median is grounded and spike (>2.5x median) triggers anomaly alert.
+    card_drafts.extend(
+        [
+            TransactionDraft(
+                txn_date="2026-09-29",
+                description="FLIPKART RETAIL DESK LAMP",
+                merchant="Flipkart",
+                amount_minor=ex["shop_small_1"],
+                direction="debit",
+                currency=code,
+                reference="FK2609",
+                account_label="Rewards Credit Card",
+            ),
+            TransactionDraft(
+                txn_date="2026-10-17",
+                description="MYNTRA APPAREL BASICS",
+                merchant="Myntra",
+                amount_minor=ex["shop_small_2"],
+                direction="debit",
+                currency=code,
+                reference="MY2610",
+                account_label="Rewards Credit Card",
+            ),
+            TransactionDraft(
+                txn_date="2026-12-19",
+                description="AMZN MKTP IN*8R5T2 STUDIO HEADPHONES",
+                merchant="Amazon",
+                amount_minor=ex["shop_spike"],
+                direction="debit",
+                currency=code,
+                reference="AM2612H",
+                account_label="Rewards Credit Card",
+            ),
+            TransactionDraft(
+                txn_date="2026-12-14",
+                description="INDIGO AIRLINE CLIENT SUMMIT FLIGHT (REIMBURSABLE)",
+                merchant="Indigo",
+                amount_minor=ex["client_flight"],
+                direction="debit",
+                currency=code,
+                reference="RMB2612",
+                account_label="Rewards Credit Card",
+                is_reimbursable=True,
+            ),
+        ]
+    )
+
+    return [
+        (f"alex-main-checking-{code.lower()}.csv", checking_drafts),
+        (f"alex-rewards-card-{code.lower()}.csv", card_drafts),
+        (f"alex-savings-vault-{code.lower()}.csv", savings_drafts),
+    ]

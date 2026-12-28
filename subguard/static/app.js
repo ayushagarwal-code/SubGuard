@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard v1.0.0 — Zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
+/* SubGuard v1.1.0 — Zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
 
 (function () {
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -8,6 +8,8 @@
     report: null,
     activeTab: "overview",
     overviewMonth: "",
+    overviewAccount: "",
+    includeReimbursable: false,
     searchTimer: null,
     toastTimer: null,
   };
@@ -123,12 +125,57 @@
     });
   }
 
+  function populateAccountSelects(accounts) {
+    const ovSel = document.getElementById("overview-account-filter");
+    const txnSel = document.getElementById("txn-account");
+    const datalist = document.getElementById("accounts-datalist");
+    const prevOv = state.overviewAccount;
+    const prevTxn = txnSel.value;
+    const names = (accounts || []).map(function (a) {
+      return typeof a === "string" ? a : a.account_label;
+    });
+
+    [
+      { node: ovSel, prev: prevOv },
+      { node: txnSel, prev: prevTxn },
+    ].forEach(function (pair) {
+      clearNode(pair.node);
+      const allOpt = el("option", "", "All Accounts");
+      allOpt.value = "";
+      pair.node.appendChild(allOpt);
+      names.forEach(function (name) {
+        const opt = el("option", "", name);
+        opt.value = name;
+        if (name === pair.prev) opt.selected = true;
+        pair.node.appendChild(opt);
+      });
+    });
+
+    if (datalist) {
+      const defaults = ["Main Account", "Main Checking", "Rewards Credit Card", "Savings Vault", "Cash Wallet"];
+      const merged = [];
+      names.concat(defaults).forEach(function (n) {
+        if (n && merged.indexOf(n) === -1) merged.push(n);
+      });
+      clearNode(datalist);
+      merged.forEach(function (n) {
+        const opt = document.createElement("option");
+        opt.value = n;
+        datalist.appendChild(opt);
+      });
+    }
+  }
+
   function updateExportLinks() {
     const csvLink = document.getElementById("link-export-csv");
     const jsonLink = document.getElementById("link-export-json");
-    const monthParam = state.overviewMonth ? "?month=" + encodeURIComponent(state.overviewMonth) : "";
-    csvLink.setAttribute("href", "/api/export/csv" + monthParam);
-    jsonLink.setAttribute("href", "/api/export/json" + monthParam);
+    const params = new URLSearchParams();
+    if (state.overviewMonth) params.set("month", state.overviewMonth);
+    if (state.overviewAccount) params.set("account", state.overviewAccount);
+    if (state.includeReimbursable) params.set("include_reimbursable", "1");
+    const qs = params.toString() ? "?" + params.toString() : "";
+    csvLink.setAttribute("href", "/api/export/csv" + qs);
+    jsonLink.setAttribute("href", "/api/export/json" + qs);
   }
 
   function renderCashflowSvg(series, symbol) {
@@ -281,13 +328,101 @@
     });
   }
 
+  function renderMomComparison(mom) {
+    const pill = document.getElementById("mom-period-pill");
+    const bar = document.getElementById("mom-summary-bar");
+    const list = document.getElementById("mom-list");
+    clearNode(bar);
+    clearNode(list);
+
+    if (!mom || !mom.current_month) {
+      pill.textContent = "—";
+      bar.classList.add("is-hidden");
+      list.appendChild(el("p", "muted-copy", "Import two or more months to compare spending changes."));
+      return;
+    }
+
+    if (!mom.has_comparison) {
+      pill.textContent = mom.current_month + " (no prior month)";
+      bar.classList.add("is-hidden");
+      list.appendChild(el("p", "muted-copy", "No transactions recorded for " + mom.previous_month + " to compare against."));
+      return;
+    }
+
+    pill.textContent = mom.previous_month + " → " + mom.current_month;
+    bar.classList.remove("is-hidden");
+    const pctText = mom.total_delta_pct !== null ? " (" + mom.total_delta_pct + "%)" : "";
+    const labelSpan = el("span", "muted-note", "Total spend change");
+    const valSpan = el(
+      "strong",
+      mom.total_status === "up" ? "text-rose mono-num" : mom.total_status === "down" ? "text-emerald mono-num" : "mono-num",
+      mom.total_delta_fmt + pctText
+    );
+    bar.appendChild(labelSpan);
+    bar.appendChild(valSpan);
+
+    (mom.categories || []).slice(0, 7).forEach(function (row) {
+      const item = el("div", "mom-row");
+      const left = el("div", "mom-left");
+      const arrowCls =
+        row.status === "up" || row.status === "new"
+          ? "pill pill-rose"
+          : row.status === "down" || row.status === "stopped"
+          ? "pill pill-emerald"
+          : "pill pill-muted";
+      left.appendChild(el("span", arrowCls, row.arrow));
+      left.appendChild(el("span", "cell-primary", row.category));
+
+      const right = el("div", "mom-right");
+      const pctStr = row.delta_pct !== null && row.status !== "new" && row.status !== "stopped" ? " (" + row.delta_pct + "%)" : "";
+      const deltaCls =
+        row.status === "up" || row.status === "new"
+          ? "text-rose mono-num"
+          : row.status === "down" || row.status === "stopped"
+          ? "text-emerald mono-num"
+          : "muted-note mono-num";
+      right.appendChild(el("span", deltaCls, row.delta_fmt + pctStr));
+      right.appendChild(el("span", "muted-note mono-num", row.prev_fmt + " → " + row.current_fmt));
+
+      item.appendChild(left);
+      item.appendChild(right);
+      list.appendChild(item);
+    });
+  }
+
+  function renderOverviewRenewals(renewals) {
+    document.getElementById("ov-ren-14d").textContent = (renewals && renewals.total_14d_fmt) || "—";
+    document.getElementById("ov-ren-30d").textContent = (renewals && renewals.total_30d_fmt) || "—";
+    document.getElementById("ov-ren-90d").textContent = (renewals && renewals.total_90d_fmt) || "—";
+
+    const list = document.getElementById("overview-renewals-list");
+    clearNode(list);
+    const items = (renewals && renewals.window_30) || [];
+    if (items.length === 0) {
+      list.appendChild(el("p", "muted-copy", "No active renewals projected in the next 30 days."));
+      return;
+    }
+    items.slice(0, 5).forEach(function (ev) {
+      const row = el("div", ev.due_soon ? "renewal-row renewal-row-soon" : "renewal-row");
+      const left = el("div");
+      left.appendChild(el("div", "cell-primary", ev.merchant));
+      left.appendChild(el("div", "muted-note mono-num", ev.due_date + " · " + ev.cadence_label));
+      const right = el("div", "renewal-right");
+      right.appendChild(el("strong", "mono-num", ev.amount_fmt));
+      right.appendChild(el("span", ev.due_soon ? "pill pill-amber" : "pill pill-muted", ev.due_label));
+      row.appendChild(left);
+      row.appendChild(right);
+      list.appendChild(row);
+    });
+  }
+
   function renderTopMerchants(merchants) {
     const tbody = document.getElementById("top-merchants-body");
     clearNode(tbody);
     if (!merchants || merchants.length === 0) {
       const tr = el("tr");
       const td = el("td", "muted-note", "No debit merchants yet.");
-      td.colSpan = 4;
+      td.colSpan = 5;
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
@@ -299,6 +434,18 @@
       catTd.appendChild(el("span", "pill pill-muted", m.category));
       tr.appendChild(catTd);
       tr.appendChild(el("td", "text-right mono-num", m.count));
+
+      const shareTd = el("td", "text-right");
+      const shareWrap = el("div", "share-cell");
+      const shareBar = document.createElement("progress");
+      shareBar.className = "bar bar-slim";
+      shareBar.setAttribute("max", "100");
+      shareBar.setAttribute("value", m.share_pct || "0");
+      shareWrap.appendChild(shareBar);
+      shareWrap.appendChild(el("span", "mono-num muted-note", (m.share_pct || "0.0") + "%"));
+      shareTd.appendChild(shareWrap);
+      tr.appendChild(shareTd);
+
       tr.appendChild(el("td", "text-right mono-num cell-primary", m.amount_fmt));
       tbody.appendChild(tr);
     });
@@ -307,10 +454,11 @@
   function renderOverview(report) {
     const s = report.summary;
     const subs = report.subscriptions;
-    const hasData = s.available_months && s.available_months.length > 0;
+    const ren = report.renewals;
+    const hasData = (s.available_months && s.available_months.length > 0) || (s.excluded_transfers_count > 0) || (s.excluded_reimbursable_count > 0);
 
     document.getElementById("kpi-spend").textContent = s.total_spend_fmt;
-    document.getElementById("kpi-spend-meta").textContent = s.debit_count + " debit transactions";
+    document.getElementById("kpi-spend-meta").textContent = s.debit_count + " personal debit transactions";
     document.getElementById("kpi-income").textContent = s.total_income_fmt;
     document.getElementById("kpi-income-meta").textContent = s.credit_count + " credit transactions";
 
@@ -322,11 +470,33 @@
       s.savings_rate_pct !== null ? "Savings rate: " + s.savings_rate_pct + "%" : "Savings rate: —";
 
     document.getElementById("kpi-subs").textContent = subs.total_monthly_fmt;
+    const due14Note = ren && ren.count_14d > 0 ? " · " + ren.total_14d_fmt + " due ≤14d" : "";
     document.getElementById("kpi-subs-meta").textContent =
-      subs.active_count + " active · " + subs.price_hike_count + " price hikes";
+      subs.active_count + " active · " + subs.price_hike_count + " hikes" + due14Note;
+
+    const exclStrip = document.getElementById("overview-exclusion-strip");
+    const exclParts = [];
+    if (s.excluded_transfers_count > 0) {
+      exclParts.push(s.excluded_transfers_count + " internal self-transfer row(s) excluded (" + s.excluded_transfers_fmt + ")");
+    }
+    if (s.excluded_reimbursable_count > 0) {
+      exclParts.push(
+        s.excluded_reimbursable_count +
+          " reimbursable expense(s) " +
+          (s.include_reimbursable ? "included" : "excluded") +
+          " (" + s.excluded_reimbursable_fmt + ")"
+      );
+    }
+    if (exclParts.length > 0) {
+      document.getElementById("overview-exclusion-text").textContent = exclParts.join(" · ");
+      exclStrip.classList.remove("is-hidden");
+    } else {
+      exclStrip.classList.add("is-hidden");
+    }
 
     document.getElementById("empty-state").classList.toggle("is-hidden", hasData);
     document.getElementById("overview-charts").classList.toggle("is-hidden", !hasData);
+    document.getElementById("overview-insights-row").classList.toggle("is-hidden", !hasData);
     document.getElementById("top-merchants-card").classList.toggle("is-hidden", !hasData);
 
     const alertStrip = document.getElementById("overview-alert-strip");
@@ -334,6 +504,9 @@
       const parts = [];
       if (report.duplicates.count > 0) {
         parts.push(report.duplicates.count + " possible double-charge(s)");
+      }
+      if (report.anomalies && report.anomalies.count > 0) {
+        parts.push(report.anomalies.count + " unusual-spend anomaly(ies)");
       }
       if (report.price_hikes.length > 0) {
         parts.push(report.price_hikes.length + " subscription price hike(s)");
@@ -356,9 +529,13 @@
     alertBadge.classList.toggle("is-hidden", report.alert_count === 0);
 
     populateMonthSelects(s.available_months || []);
+    populateAccountSelects(s.accounts || []);
+    document.getElementById("toggle-reimbursable").checked = Boolean(s.include_reimbursable);
     updateExportLinks();
     renderCashflowSvg(s.monthly_series || [], report.currency_symbol);
     renderCategoryBreakdown(s);
+    renderMomComparison(s.mom);
+    renderOverviewRenewals(ren);
     renderTopMerchants(s.top_merchants || []);
   }
 
@@ -376,7 +553,75 @@
     }
   }
 
-  function renderSubscriptions(subs) {
+  function renderRenewalsTimeline(renewals) {
+    if (!renewals) return;
+    document.getElementById("renewals-asof-note").textContent = "Projected as of " + renewals.as_of;
+    document.getElementById("ren-kpi-14d").textContent = renewals.total_14d_fmt;
+    document.getElementById("ren-kpi-14d-meta").textContent = renewals.count_14d + " charge(s) due soon";
+    document.getElementById("ren-kpi-30d").textContent = renewals.total_30d_fmt;
+    document.getElementById("ren-kpi-30d-meta").textContent = renewals.count_30d + " charge(s)";
+    document.getElementById("ren-kpi-60d").textContent = renewals.total_60d_fmt;
+    document.getElementById("ren-kpi-60d-meta").textContent = renewals.count_60d + " charge(s) cumulative";
+    document.getElementById("ren-kpi-90d").textContent = renewals.total_90d_fmt;
+    document.getElementById("ren-kpi-90d-meta").textContent = renewals.count_90d + " charge(s) cumulative";
+
+    [
+      { id: "timeline-30", items: renewals.window_30 || [] },
+      { id: "timeline-60", items: renewals.window_60 || [] },
+      { id: "timeline-90", items: renewals.window_90 || [] },
+    ].forEach(function (lane) {
+      const box = document.getElementById(lane.id);
+      clearNode(box);
+      if (lane.items.length === 0) {
+        box.appendChild(el("p", "muted-note", "No renewals in this window."));
+        return;
+      }
+      lane.items.forEach(function (ev) {
+        const card = el("div", ev.due_soon ? "timeline-item timeline-item-soon" : "timeline-item");
+        const top = el("div", "timeline-item-top");
+        top.appendChild(el("strong", "", ev.merchant));
+        top.appendChild(el("span", "mono-num", ev.amount_fmt));
+        const bottom = el("div", "timeline-item-bottom");
+        bottom.appendChild(el("span", "muted-note mono-num", ev.due_date + " · " + ev.cadence_label));
+        const pills = el("span", "inline-pills");
+        if (ev.price_hike) pills.appendChild(el("span", "pill pill-rose", "Hiked"));
+        pills.appendChild(el("span", ev.due_soon ? "pill pill-amber" : "pill pill-muted", ev.due_soon ? "Due Soon · " + ev.due_label : ev.due_label));
+        bottom.appendChild(pills);
+        card.appendChild(top);
+        card.appendChild(bottom);
+        box.appendChild(card);
+      });
+    });
+
+    document.getElementById("annual-hints-total").textContent =
+      "Est. ~" + renewals.total_est_annual_savings_fmt + "/yr";
+    const hintsBox = document.getElementById("annual-hints-list");
+    clearNode(hintsBox);
+    const hints = renewals.annual_hints || [];
+    if (hints.length === 0) {
+      hintsBox.appendChild(el("p", "muted-copy", "No active monthly/weekly subscriptions available for annual billing estimates."));
+      return;
+    }
+    hints.forEach(function (h) {
+      const card = el("div", "hint-card");
+      const top = el("div", "timeline-item-top");
+      top.appendChild(el("strong", "", h.merchant));
+      top.appendChild(el("span", "pill pill-emerald", "Save ~" + h.est_savings_fmt + "/yr"));
+      card.appendChild(top);
+      card.appendChild(
+        el(
+          "div",
+          "muted-note",
+          h.cadence_label + " burn " + h.current_annual_fmt + "/yr → Est. annual plan " + h.est_annual_plan_fmt + "/yr"
+        )
+      );
+      card.appendChild(el("div", "field-hint", h.hint));
+      hintsBox.appendChild(card);
+    });
+  }
+
+  function renderSubscriptions(subs, renewals) {
+    renderRenewalsTimeline(renewals);
     document.getElementById("sub-kpi-active").textContent = String(subs.active_count);
     document.getElementById("sub-kpi-ignored").textContent =
       subs.ignored_count + " ignored · " + subs.cancelled_count + " cancelled";
@@ -466,14 +711,39 @@
 
   function renderAlerts(report) {
     const dups = report.duplicates;
+    const anomalies = report.anomalies || { alerts: [], count: 0 };
     const hikes = report.price_hikes;
     const bAlerts = report.summary.budget_alerts;
 
     document.getElementById("alert-kpi-dups").textContent = String(dups.count);
     document.getElementById("alert-kpi-recovery").textContent =
       "Potential recovery: " + dups.potential_recovery_fmt;
+    document.getElementById("alert-kpi-anomalies").textContent = String(anomalies.count);
     document.getElementById("alert-kpi-hikes").textContent = String(hikes.length);
     document.getElementById("alert-kpi-budgets").textContent = String(bAlerts.length);
+
+    const anomList = document.getElementById("anomalies-list");
+    clearNode(anomList);
+    if (!anomalies.alerts || anomalies.alerts.length === 0) {
+      anomList.appendChild(el("p", "muted-copy", "No unusual spending spikes above 2.5× category median."));
+    } else {
+      anomalies.alerts.forEach(function (a) {
+        const item = el("div", "alert-item alert-item-danger");
+        const left = el("div");
+        const head = el("div", "inline-pills");
+        head.appendChild(el("strong", "", a.merchant));
+        head.appendChild(el("span", "pill pill-muted", a.category));
+        head.appendChild(el("span", "pill pill-indigo", a.account_label));
+        left.appendChild(head);
+        left.appendChild(el("div", "muted-note", a.txn_date + " · " + a.explanation));
+        const right = el("div", "renewal-right");
+        right.appendChild(el("strong", "mono-num text-rose", a.amount_fmt));
+        right.appendChild(el("span", "pill pill-rose", a.multiplier + "× median"));
+        item.appendChild(left);
+        item.appendChild(right);
+        anomList.appendChild(item);
+      });
+    }
 
     const tbody = document.getElementById("duplicates-body");
     clearNode(tbody);
@@ -669,16 +939,40 @@
   function buildTxnQueryParams() {
     const params = new URLSearchParams();
     const s = document.getElementById("txn-search").value.trim();
+    const acct = document.getElementById("txn-account").value;
+    const flag = document.getElementById("txn-flag-filter").value;
     const c = document.getElementById("txn-category").value;
     const d = document.getElementById("txn-direction").value;
     const m = document.getElementById("txn-month").value;
     const sort = document.getElementById("txn-sort").value;
     if (s) params.set("search", s);
+    if (acct) params.set("account", acct);
+    if (flag === "reimbursable") params.set("reimbursable", "1");
+    else if (flag === "transfer") params.set("transfer", "1");
+    else if (flag === "personal") {
+      params.set("reimbursable", "0");
+      params.set("transfer", "0");
+    }
     if (c) params.set("category", c);
     if (d) params.set("direction", d);
     if (m) params.set("month", m);
     if (sort) params.set("sort", sort);
     return params;
+  }
+
+  async function patchTransaction(txnId, payload, successMsg) {
+    try {
+      await apiFetch("/api/transactions/" + txnId, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      showToast(successMsg, "ok");
+      await loadDashboard();
+      await loadTransactions();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   }
 
   async function loadTransactions() {
@@ -694,7 +988,7 @@
       if (!data.transactions || data.transactions.length === 0) {
         const tr = el("tr");
         const td = el("td", "muted-note", "No matching transactions found.");
-        td.colSpan = 6;
+        td.colSpan = 8;
         tr.appendChild(td);
         tbody.appendChild(tr);
         return;
@@ -702,14 +996,39 @@
 
       data.transactions.forEach(function (txn) {
         const tr = el("tr");
+        if (txn.is_transfer) tr.classList.add("row-muted");
         tr.appendChild(el("td", "mono-num", txn.txn_date));
 
         const descTd = el("td");
-        descTd.appendChild(el("div", "cell-primary", txn.merchant));
+        const titleRow = el("div", "inline-pills");
+        titleRow.appendChild(el("span", "cell-primary", txn.merchant));
+        if (txn.is_reimbursable) titleRow.appendChild(el("span", "pill pill-amber", "Reimbursable"));
+        if (txn.is_transfer) titleRow.appendChild(el("span", "pill pill-indigo", "Self-Transfer"));
+        descTd.appendChild(titleRow);
         const subLine = el("div", "cell-sub", txn.description);
         subLine.title = txn.description;
         descTd.appendChild(subLine);
         tr.appendChild(descTd);
+
+        const acctTd = el("td");
+        const acctInput = el("input", "input-inline");
+        acctInput.type = "text";
+        acctInput.maxLength = 60;
+        acctInput.setAttribute("list", "accounts-datalist");
+        acctInput.setAttribute("aria-label", "Account label for " + txn.merchant);
+        acctInput.value = txn.account_label || "Main Account";
+        acctInput.addEventListener("change", function () {
+          const nextAcct = acctInput.value.trim() || "Main Account";
+          if (nextAcct !== txn.account_label) {
+            patchTransaction(
+              txn.id,
+              { account_label: nextAcct },
+              "Moved " + txn.merchant + " to " + nextAcct + "."
+            );
+          }
+        });
+        acctTd.appendChild(acctInput);
+        tr.appendChild(acctTd);
 
         const catTd = el("td");
         const catSel = el("select", "select-inline");
@@ -720,22 +1039,52 @@
           if (cat === txn.category) opt.selected = true;
           catSel.appendChild(opt);
         });
-        catSel.addEventListener("change", async function () {
-          try {
-            await apiFetch("/api/transactions/" + txn.id, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ category: catSel.value, create_rule: true }),
-            });
-            showToast("Updated " + txn.merchant + " → " + catSel.value + " (saved rule).", "ok");
-            await loadDashboard();
-            await loadTransactions();
-          } catch (err) {
-            showToast(err.message, "error");
-          }
+        catSel.addEventListener("change", function () {
+          patchTransaction(
+            txn.id,
+            { category: catSel.value, create_rule: true },
+            "Updated " + txn.merchant + " → " + catSel.value + " (saved rule)."
+          );
         });
         catTd.appendChild(catSel);
         tr.appendChild(catTd);
+
+        const flagsTd = el("td");
+        const flagWrap = el("div", "inline-pills");
+        const reimbBtn = el(
+          "button",
+          txn.is_reimbursable ? "flag-btn is-reimb" : "flag-btn",
+          "Reimb"
+        );
+        reimbBtn.type = "button";
+        reimbBtn.setAttribute("aria-pressed", txn.is_reimbursable ? "true" : "false");
+        reimbBtn.addEventListener("click", function () {
+          const next = !txn.is_reimbursable;
+          patchTransaction(
+            txn.id,
+            { is_reimbursable: next },
+            txn.merchant + (next ? " marked reimbursable." : " unmarked reimbursable.")
+          );
+        });
+        const trfBtn = el(
+          "button",
+          txn.is_transfer ? "flag-btn is-transfer" : "flag-btn",
+          "Transfer"
+        );
+        trfBtn.type = "button";
+        trfBtn.setAttribute("aria-pressed", txn.is_transfer ? "true" : "false");
+        trfBtn.addEventListener("click", function () {
+          const next = !txn.is_transfer;
+          patchTransaction(
+            txn.id,
+            { is_transfer: next },
+            txn.merchant + (next ? " marked as internal self-transfer." : " unmarked as self-transfer.")
+          );
+        });
+        flagWrap.appendChild(reimbBtn);
+        flagWrap.appendChild(trfBtn);
+        flagsTd.appendChild(flagWrap);
+        tr.appendChild(flagsTd);
 
         const dirTd = el("td");
         dirTd.appendChild(
@@ -781,12 +1130,16 @@
 
   async function loadDashboard() {
     try {
-      const qs = state.overviewMonth ? "?month=" + encodeURIComponent(state.overviewMonth) : "";
+      const params = new URLSearchParams();
+      if (state.overviewMonth) params.set("month", state.overviewMonth);
+      if (state.overviewAccount) params.set("account", state.overviewAccount);
+      if (state.includeReimbursable) params.set("include_reimbursable", "1");
+      const qs = params.toString() ? "?" + params.toString() : "";
       const report = await apiFetch("/api/dashboard" + qs);
       state.report = report;
       document.getElementById("currency-select").value = report.currency;
       renderOverview(report);
-      renderSubscriptions(report.subscriptions);
+      renderSubscriptions(report.subscriptions, report.renewals);
       renderAlerts(report);
       renderBudgetsAndRules(report);
       renderImportHistory(report.imports);
@@ -821,21 +1174,53 @@
   async function handleFileUpload(file) {
     if (!file) return;
     const feedback = document.getElementById("import-feedback");
+    const pwdInput = document.getElementById("pdf-password");
+    const acctInput = document.getElementById("import-account-label");
+    let pdfPassword = pwdInput ? pwdInput.value : "";
+    const accountLabel = acctInput && acctInput.value.trim() ? acctInput.value.trim() : "Main Account";
+
     feedback.classList.remove("is-hidden", "is-ok", "is-error");
     feedback.textContent = "Parsing " + file.name + " locally…";
     try {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("currency", document.getElementById("currency-select").value);
-      const res = await apiFetch("/api/import", {
+      formData.append("account_label", accountLabel);
+      if (pdfPassword) {
+        formData.append("pdf_password", pdfPassword);
+      }
+      // Wipe password immediately from DOM and local variable — memory-only upload.
+      if (pwdInput) pwdInput.value = "";
+      pdfPassword = "";
+
+      const response = await fetch("/api/import", {
         method: "POST",
+        credentials: "same-origin",
+        headers: { "X-CSRF-Token": getCsrfToken() },
         body: formData,
       });
+      let res = {};
+      try {
+        res = await response.json();
+      } catch (_parseErr) {
+        res = { ok: false, error: "Unexpected server response." };
+      }
+      if (!response.ok || res.ok === false) {
+        if (res.needs_password && pwdInput) {
+          pwdInput.focus();
+        }
+        throw new Error(res.error || "Upload failed (" + response.status + ")");
+      }
+
       const imp = res.import;
       let msg =
-        "Imported " + imp.filename + " (" + imp.currency + "): " +
+        "Imported " + imp.filename + " into " + imp.account_label + " (" + imp.currency + "): " +
         imp.inserted_rows + " added, " + imp.duplicate_rows + " duplicate(s) skipped, " +
-        imp.skipped_rows + " ignored.";
+        imp.skipped_rows + " ignored";
+      if (imp.auto_transfers_flagged > 0) {
+        msg += ", " + imp.auto_transfers_flagged + " self-transfer(s) detected";
+      }
+      msg += ".";
       if (res.warnings && res.warnings.length > 0) {
         msg += " Note: " + res.warnings.join(" ");
       }
@@ -847,6 +1232,9 @@
       feedback.textContent = err.message;
       feedback.classList.add("is-error");
       showToast(err.message, "error");
+    } finally {
+      if (pwdInput) pwdInput.value = "";
+      pdfPassword = "";
     }
   }
 
@@ -874,6 +1262,14 @@
       state.overviewMonth = evt.target.value;
       loadDashboard();
     });
+    document.getElementById("overview-account-filter").addEventListener("change", function (evt) {
+      state.overviewAccount = evt.target.value;
+      loadDashboard();
+    });
+    document.getElementById("toggle-reimbursable").addEventListener("change", function (evt) {
+      state.includeReimbursable = Boolean(evt.target.checked);
+      loadDashboard();
+    });
 
     document.getElementById("btn-load-demo").addEventListener("click", handleDemoLoad);
     document.getElementById("btn-empty-demo").addEventListener("click", handleDemoLoad);
@@ -883,6 +1279,13 @@
     });
     document.getElementById("btn-jump-alerts").addEventListener("click", function () {
       switchTab("alerts");
+    });
+    document.getElementById("btn-jump-renewals").addEventListener("click", function () {
+      switchTab("subscriptions");
+    });
+    document.getElementById("btn-jump-transfers").addEventListener("click", function () {
+      document.getElementById("txn-flag-filter").value = "transfer";
+      switchTab("transactions");
     });
 
     const modal = document.getElementById("clear-modal");
@@ -904,6 +1307,8 @@
         });
         modal.classList.add("is-hidden");
         state.overviewMonth = "";
+        state.overviewAccount = "";
+        state.includeReimbursable = false;
         showToast("All local SubGuard data cleared.", "ok");
         await loadDashboard();
       } catch (err) {
@@ -915,7 +1320,7 @@
       if (state.searchTimer) clearTimeout(state.searchTimer);
       state.searchTimer = setTimeout(loadTransactions, 180);
     });
-    ["txn-category", "txn-direction", "txn-month", "txn-sort"].forEach(function (id) {
+    ["txn-account", "txn-flag-filter", "txn-category", "txn-direction", "txn-month", "txn-sort"].forEach(function (id) {
       document.getElementById(id).addEventListener("change", loadTransactions);
     });
     document.getElementById("btn-export-filtered-csv").addEventListener("click", function () {

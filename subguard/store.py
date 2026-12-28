@@ -17,17 +17,56 @@ from .money import decimal_str, normalize_currency_code
 from .parser import TransactionDraft
 
 
+DEFAULT_ACCOUNT_LABEL = "Main Account"
+
+SELF_TRANSFER_KEYWORDS: tuple[str, ...] = (
+    "self transfer",
+    "internal transfer",
+    "own account",
+    "own a/c",
+    "to own acc",
+    "from own acc",
+    "transfer to savings",
+    "transfer from savings",
+    "transfer to checking",
+    "transfer from checking",
+    "transfer to main",
+    "transfer from main",
+    "account transfer",
+    "savings sweep",
+    "sweep to fd",
+    "sweep from fd",
+    "moved to savings",
+    "moved from savings",
+)
+
+
+def sanitize_account_label(raw: str | None) -> str:
+    """Normalize and bound user-supplied account tag safely."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return DEFAULT_ACCOUNT_LABEL
+    return cleaned[:60]
+
+
+def is_self_transfer_narration(merchant: str, description: str) -> bool:
+    """Return True if narration contains explicit self-transfer keywords."""
+    combined = f"{merchant or ''} {description or ''}".lower()
+    return any(kw in combined for kw in SELF_TRANSFER_KEYWORDS)
+
+
 def default_data_dir() -> Path:
     """Resolve platform-native local data directory (override via SUBGUARD_HOME)."""
     env_home = os.environ.get("SUBGUARD_HOME", "").strip()
     if env_home:
-        return Path(env_home).expanduser().resolve()
+        return Path(os.path.realpath(os.path.expanduser(env_home)))
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app:
-            return Path(local_app) / "SubGuard"
-        return Path.home() / "AppData" / "Local" / "SubGuard"
-    return Path.home() / ".subguard"
+            return Path(os.path.realpath(local_app)) / "SubGuard"
+        return Path(os.path.realpath(Path.home())) / "AppData" / "Local" / "SubGuard"
+    return Path(os.path.realpath(Path.home())) / ".subguard"
 
 
 def compute_fingerprint(
@@ -36,12 +75,20 @@ def compute_fingerprint(
     direction: str,
     normalized_desc: str,
     occurrence_idx: int,
+    account_label: str = DEFAULT_ACCOUNT_LABEL,
 ) -> str:
-    """Deterministic SHA-256 fingerprint preventing duplicate statement re-imports."""
+    """Deterministic SHA-256 fingerprint preventing duplicate statement re-imports.
+
+    Keeps the exact v1.0.0 payload for the default 'Main Account' label so
+    migrated v1.0.0 databases remain 100% deduplication-compatible.
+    """
+    acct = sanitize_account_label(account_label).lower()
     payload = (
         f"{txn_date.strip()}|{int(amount_minor)}|{direction.strip().lower()}|"
         f"{normalized_desc.strip().lower()}|{int(occurrence_idx)}"
     )
+    if acct != DEFAULT_ACCOUNT_LABEL.lower():
+        payload = f"{payload}|{acct}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -57,7 +104,11 @@ class SubGuardStore:
     """Thread-safe, Windows-friendly SQLite store for SubGuard."""
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
-        self.data_dir = Path(data_dir).expanduser().resolve() if data_dir else default_data_dir()
+        self.data_dir = (
+            Path(os.path.realpath(os.path.expanduser(str(data_dir))))
+            if data_dir
+            else default_data_dir()
+        )
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "subguard.sqlite3"
         self._init_schema()
@@ -108,6 +159,10 @@ class SubGuardStore:
                     category TEXT NOT NULL,
                     category_locked INTEGER NOT NULL DEFAULT 0,
                     reference TEXT NOT NULL DEFAULT '',
+                    account_label TEXT NOT NULL DEFAULT 'Main Account',
+                    is_reimbursable INTEGER NOT NULL DEFAULT 0 CHECK(is_reimbursable IN (0, 1)),
+                    is_transfer INTEGER NOT NULL DEFAULT 0 CHECK(is_transfer IN (0, 1)),
+                    transfer_locked INTEGER NOT NULL DEFAULT 0 CHECK(transfer_locked IN (0, 1)),
                     created_at TEXT NOT NULL
                 );
 
@@ -145,6 +200,36 @@ class SubGuardStore:
                 );
                 """
             )
+            self._migrate_transactions_table(conn)
+
+    def _migrate_transactions_table(self, conn: sqlite3.Connection) -> None:
+        """Safe, idempotent additive SQLite migration from v1.0.0 -> v1.1.0."""
+        existing_cols = {
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(transactions)").fetchall()
+        }
+        if "account_label" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN account_label TEXT NOT NULL DEFAULT 'Main Account'"
+            )
+        if "is_reimbursable" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN is_reimbursable INTEGER NOT NULL DEFAULT 0 "
+                "CHECK(is_reimbursable IN (0, 1))"
+            )
+        if "is_transfer" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN is_transfer INTEGER NOT NULL DEFAULT 0 "
+                "CHECK(is_transfer IN (0, 1))"
+            )
+        if "transfer_locked" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN transfer_locked INTEGER NOT NULL DEFAULT 0 "
+                "CHECK(transfer_locked IN (0, 1))"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_txn_account ON transactions(account_label)"
+        )
+        self._refresh_auto_transfers(conn)
 
     def get_setting(self, key: str, default: str = "") -> str:
         with self._connect() as conn:
@@ -184,10 +269,12 @@ class SubGuardStore:
         file_type: str = "csv",
         currency: str = "INR",
         skipped_rows: int = 0,
+        account_label: str = DEFAULT_ACCOUNT_LABEL,
     ) -> dict[str, object]:
         """Persist parsed transactions while deduplicating re-imports deterministically."""
         safe_name = Path(filename or "statement").name[:180]
         safe_curr = normalize_currency_code(currency)
+        default_acct = sanitize_account_label(account_label)
         now = _utc_now_iso()
 
         with self._connect() as conn:
@@ -207,29 +294,44 @@ class SubGuardStore:
             )
             import_id = int(cur.lastrowid)
 
-            seen_in_import: Counter[tuple[str, int, str, str]] = Counter()
+            seen_in_import: Counter[tuple[str, int, str, str, str]] = Counter()
             inserted = 0
             duplicates = 0
 
             for draft in drafts:
                 norm_desc = _normalize_desc_key(draft.description)
-                sig = (draft.txn_date, int(draft.amount_minor), draft.direction, norm_desc)
+                row_acct = sanitize_account_label(draft.account_label or default_acct)
+                sig = (
+                    draft.txn_date,
+                    int(draft.amount_minor),
+                    draft.direction,
+                    norm_desc,
+                    row_acct.lower(),
+                )
                 occ_idx = seen_in_import[sig]
                 seen_in_import[sig] += 1
                 fingerprint = compute_fingerprint(
-                    draft.txn_date, draft.amount_minor, draft.direction, norm_desc, occ_idx
+                    draft.txn_date,
+                    draft.amount_minor,
+                    draft.direction,
+                    norm_desc,
+                    occ_idx,
+                    account_label=row_acct,
                 )
                 category = categorize_transaction(
                     draft.merchant, draft.description, draft.direction, custom_rules
                 )
                 row_curr = normalize_currency_code(draft.currency, fallback=safe_curr)
+                is_reimb = 1 if getattr(draft, "is_reimbursable", False) else 0
+                is_kw_transfer = 1 if is_self_transfer_narration(draft.merchant, draft.description) else 0
                 ins = conn.execute(
                     """
                     INSERT OR IGNORE INTO transactions (
                         fingerprint, import_id, txn_date, description, merchant,
                         amount_minor, direction, currency, category, category_locked,
-                        reference, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                        reference, account_label, is_reimbursable, is_transfer,
+                        transfer_locked, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
                     """,
                     (
                         fingerprint,
@@ -242,6 +344,9 @@ class SubGuardStore:
                         row_curr,
                         category,
                         (draft.reference or "")[:120],
+                        row_acct,
+                        is_reimb,
+                        is_kw_transfer,
                         now,
                     ),
                 )
@@ -254,18 +359,123 @@ class SubGuardStore:
                 "UPDATE imports SET inserted_rows = ?, duplicate_rows = ? WHERE id = ?",
                 (inserted, duplicates, import_id),
             )
+            auto_flagged = self._refresh_auto_transfers(conn)
 
         return {
             "import_id": import_id,
             "filename": safe_name,
             "file_type": file_type,
             "currency": safe_curr,
+            "account_label": default_acct,
             "total_rows": len(drafts),
             "inserted_rows": inserted,
             "duplicate_rows": duplicates,
             "skipped_rows": int(skipped_rows),
+            "auto_transfers_flagged": auto_flagged,
             "imported_at": now,
         }
+
+    def _refresh_auto_transfers(self, conn: sqlite3.Connection) -> int:
+        """Auto-detect internal self-transfers on unlocked rows (keywords or cross-account pairs)."""
+        rows = conn.execute(
+            """
+            SELECT id, txn_date, merchant, description, amount_minor, direction,
+                   account_label, is_transfer, transfer_locked
+            FROM transactions
+            ORDER BY txn_date ASC, id ASC
+            """
+        ).fetchall()
+        matched_ids: set[int] = set()
+
+        # Pass 1: explicit self-transfer narration keywords.
+        for r in rows:
+            if is_self_transfer_narration(str(r["merchant"]), str(r["description"])):
+                matched_ids.add(int(r["id"]))
+
+        # Pass 2: exact-amount debit + credit pair across DIFFERENT accounts within 2 days.
+        by_amount: dict[int, list[sqlite3.Row]] = {}
+        for r in rows:
+            by_amount.setdefault(int(r["amount_minor"]), []).append(r)
+
+        for amt, group in by_amount.items():
+            if amt <= 0 or len(group) < 2:
+                continue
+            debits = [r for r in group if r["direction"] == "debit"]
+            credits = [r for r in group if r["direction"] == "credit"]
+            if not debits or not credits:
+                continue
+            candidates: list[tuple[int, int, int]] = []
+            for dr in debits:
+                dr_id = int(dr["id"])
+                dr_acct = sanitize_account_label(str(dr["account_label"])).lower()
+                try:
+                    dr_date = dt.date.fromisoformat(str(dr["txn_date"]))
+                except ValueError:
+                    continue
+                for cr in credits:
+                    cr_id = int(cr["id"])
+                    cr_acct = sanitize_account_label(str(cr["account_label"])).lower()
+                    if dr_acct == cr_acct:
+                        continue
+                    try:
+                        cr_date = dt.date.fromisoformat(str(cr["txn_date"]))
+                    except ValueError:
+                        continue
+                    gap = abs((cr_date - dr_date).days)
+                    if gap <= 2:
+                        candidates.append((gap, dr_id, cr_id))
+            candidates.sort()
+            used_dr: set[int] = set()
+            used_cr: set[int] = set()
+            for _gap, dr_id, cr_id in candidates:
+                if dr_id in used_dr or cr_id in used_cr:
+                    continue
+                used_dr.add(dr_id)
+                used_cr.add(cr_id)
+                matched_ids.add(dr_id)
+                matched_ids.add(cr_id)
+
+        updated_count = 0
+        for r in rows:
+            if int(r["transfer_locked"]) == 1:
+                continue
+            tid = int(r["id"])
+            desired = 1 if tid in matched_ids else 0
+            if int(r["is_transfer"]) != desired:
+                conn.execute(
+                    "UPDATE transactions SET is_transfer = ? WHERE id = ?", (desired, tid)
+                )
+                if desired == 1:
+                    updated_count += 1
+        return updated_count
+
+    def refresh_auto_transfers(self) -> int:
+        """Public helper to re-run cross-account / keyword self-transfer detection."""
+        with self._connect() as conn:
+            return self._refresh_auto_transfers(conn)
+
+    def list_accounts(self) -> list[str]:
+        """Return sorted list of distinct transaction account labels."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT account_label FROM transactions ORDER BY LOWER(account_label) ASC"
+            ).fetchall()
+        accounts = [sanitize_account_label(str(r["account_label"])) for r in rows]
+        seen: list[str] = []
+        for a in accounts:
+            if a not in seen:
+                seen.append(a)
+        return seen or [DEFAULT_ACCOUNT_LABEL]
+
+    def _row_to_txn(self, row: sqlite3.Row) -> dict[str, object]:
+        item = dict(row)
+        item["amount"] = decimal_str(int(item["amount_minor"]))
+        item["category_locked"] = bool(item["category_locked"])
+        item["account_label"] = sanitize_account_label(str(item.get("account_label", "")))
+        item["is_reimbursable"] = bool(item.get("is_reimbursable", 0))
+        item["is_transfer"] = bool(item.get("is_transfer", 0))
+        item["transfer_locked"] = bool(item.get("transfer_locked", 0))
+        return item
 
     def list_transactions(
         self,
@@ -273,6 +483,9 @@ class SubGuardStore:
         category: str = "",
         direction: str = "",
         month: str = "",
+        account: str = "",
+        reimbursable: str = "",
+        transfer: str = "",
         sort: str = "date_desc",
         limit: int | None = None,
     ) -> list[dict[str, object]]:
@@ -283,9 +496,10 @@ class SubGuardStore:
         if search and search.strip():
             needle = f"%{search.strip()}%"
             clauses.append(
-                "(LOWER(merchant) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?) OR LOWER(reference) LIKE LOWER(?))"
+                "(LOWER(merchant) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?) "
+                "OR LOWER(reference) LIKE LOWER(?) OR LOWER(account_label) LIKE LOWER(?))"
             )
-            params.extend([needle, needle, needle])
+            params.extend([needle, needle, needle, needle])
         if category and category.strip():
             clauses.append("category = ?")
             params.append(category.strip())
@@ -295,6 +509,17 @@ class SubGuardStore:
         if month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
             clauses.append("substr(txn_date, 1, 7) = ?")
             params.append(month.strip())
+        if account and account.strip():
+            clauses.append("LOWER(account_label) = LOWER(?)")
+            params.append(sanitize_account_label(account))
+        if reimbursable in ("1", "true", "yes"):
+            clauses.append("is_reimbursable = 1")
+        elif reimbursable in ("0", "false", "no"):
+            clauses.append("is_reimbursable = 0")
+        if transfer in ("1", "true", "yes"):
+            clauses.append("is_transfer = 1")
+        elif transfer in ("0", "false", "no"):
+            clauses.append("is_transfer = 0")
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         order_map = {
@@ -314,7 +539,8 @@ class SubGuardStore:
             rows = conn.execute(
                 f"""
                 SELECT id, import_id, txn_date, description, merchant, amount_minor,
-                       direction, currency, category, category_locked, reference, created_at
+                       direction, currency, category, category_locked, reference,
+                       account_label, is_reimbursable, is_transfer, transfer_locked, created_at
                 FROM transactions
                 {where_sql}
                 ORDER BY {order_sql}
@@ -323,19 +549,20 @@ class SubGuardStore:
                 tuple(params),
             ).fetchall()
 
-        results: list[dict[str, object]] = []
-        for r in rows:
-            item = dict(r)
-            item["amount"] = decimal_str(int(item["amount_minor"]))
-            item["category_locked"] = bool(item["category_locked"])
-            results.append(item)
-        return results
+        return [self._row_to_txn(r) for r in rows]
 
-    def update_transaction_category(
-        self, txn_id: int, category: str, create_rule: bool = False
+    def update_transaction(
+        self,
+        txn_id: int,
+        *,
+        category: str | None = None,
+        create_rule: bool = False,
+        account_label: str | None = None,
+        is_reimbursable: bool | None = None,
+        is_transfer: bool | None = None,
     ) -> dict[str, object] | None:
-        """Manually override a transaction's category (optionally saving a merchant rule)."""
-        if not is_valid_category(category):
+        """Update category, account tag, reimbursable flag, and/or self-transfer flag."""
+        if category is not None and not is_valid_category(category):
             raise ValueError(f"Unsupported category: {category}")
         with self._connect() as conn:
             row = conn.execute(
@@ -344,11 +571,32 @@ class SubGuardStore:
             if not row:
                 return None
             merchant = str(row["merchant"])
-            conn.execute(
-                "UPDATE transactions SET category = ?, category_locked = 1 WHERE id = ?",
-                (category, int(txn_id)),
-            )
-            if create_rule and merchant:
+            updates: list[str] = []
+            params: list[object] = []
+
+            if category is not None:
+                updates.append("category = ?")
+                params.append(category)
+                updates.append("category_locked = 1")
+            if account_label is not None:
+                updates.append("account_label = ?")
+                params.append(sanitize_account_label(account_label))
+            if is_reimbursable is not None:
+                updates.append("is_reimbursable = ?")
+                params.append(1 if is_reimbursable else 0)
+            if is_transfer is not None:
+                updates.append("is_transfer = ?")
+                params.append(1 if is_transfer else 0)
+                updates.append("transfer_locked = 1")
+
+            if updates:
+                params.append(int(txn_id))
+                conn.execute(
+                    f"UPDATE transactions SET {', '.join(updates)} WHERE id = ?",
+                    tuple(params),
+                )
+
+            if category is not None and create_rule and merchant:
                 now = _utc_now_iso()
                 pattern = merchant.strip().lower()
                 conn.execute(
@@ -362,7 +610,6 @@ class SubGuardStore:
                     """,
                     (pattern, merchant.strip(), category, now),
                 )
-                # Retroactively apply to unlocked matching transactions.
                 conn.execute(
                     """
                     UPDATE transactions
@@ -371,21 +618,32 @@ class SubGuardStore:
                     """,
                     (category, pattern),
                 )
+
+            if account_label is not None:
+                self._refresh_auto_transfers(conn)
+
             updated = conn.execute(
                 "SELECT id, import_id, txn_date, description, merchant, amount_minor, "
-                "direction, currency, category, category_locked, reference, created_at "
+                "direction, currency, category, category_locked, reference, "
+                "account_label, is_reimbursable, is_transfer, transfer_locked, created_at "
                 "FROM transactions WHERE id = ?",
                 (int(txn_id),),
             ).fetchone()
-            item = dict(updated)
-            item["amount"] = decimal_str(int(item["amount_minor"]))
-            item["category_locked"] = bool(item["category_locked"])
-            return item
+            return self._row_to_txn(updated)
+
+    def update_transaction_category(
+        self, txn_id: int, category: str, create_rule: bool = False
+    ) -> dict[str, object] | None:
+        """Manually override a transaction's category (optionally saving a merchant rule)."""
+        return self.update_transaction(txn_id, category=category, create_rule=create_rule)
 
     def delete_transaction(self, txn_id: int) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM transactions WHERE id = ?", (int(txn_id),))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted:
+                self._refresh_auto_transfers(conn)
+            return deleted
 
     def upsert_rule(
         self,

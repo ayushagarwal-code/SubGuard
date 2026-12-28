@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import csv
 import datetime as dt
 import io
@@ -23,7 +24,12 @@ from .money import (
     normalize_currency_code,
     pct_decimal,
 )
-from .store import SubGuardStore
+from .store import (
+    DEFAULT_ACCOUNT_LABEL,
+    SubGuardStore,
+    is_self_transfer_narration,
+    sanitize_account_label,
+)
 
 # (cadence_name, min_gap_days, max_gap_days, expected_step_days)
 _CADENCE_WINDOWS: tuple[tuple[str, int, int, int], ...] = (
@@ -36,10 +42,147 @@ _CADENCE_WINDOWS: tuple[tuple[str, int, int, int], ...] = (
 
 PRICE_HIKE_THRESHOLD = Decimal("1.02")  # Flag latest > previous average by strictly >2%
 DUPLICATE_MAX_DAYS = 2  # Within 48 hours
+ANOMALY_MULTIPLIER = Decimal("2.5")  # Flag debit > 2.5x category median
+ANOMALY_MIN_SAMPLES = 4  # Require >= 4 historical debits in the category
+ANNUAL_HINT_SAVINGS_PCT = Decimal("16")  # Typical ~2 months free (~16%) annual billing estimate
+TRANSFER_MATCH_MAX_DAYS = 2
 
 
 def _parse_iso(date_str: str) -> dt.date:
     return dt.date.fromisoformat(date_str)
+
+
+def _add_months(base: dt.date, months: int) -> dt.date:
+    """Advance date by calendar months clamping end-of-month days safely."""
+    total_month = (base.month - 1) + months
+    year = base.year + total_month // 12
+    month = total_month % 12 + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return dt.date(year, month, min(base.day, last_day))
+
+
+def _advance_renewal_date(base: dt.date, cadence: str, steps: int = 1) -> dt.date:
+    """Advance base date by `steps` billing cycles without end-of-month clamping drift."""
+    if cadence == "weekly":
+        return base + dt.timedelta(days=7 * steps)
+    if cadence == "biweekly":
+        return base + dt.timedelta(days=14 * steps)
+    if cadence == "monthly":
+        return _add_months(base, steps)
+    if cadence == "quarterly":
+        return _add_months(base, 3 * steps)
+    if cadence == "yearly":
+        return _add_months(base, 12 * steps)
+    return _add_months(base, steps)
+
+
+def _prev_month_key(month_key: str) -> str:
+    year, month = int(month_key[:4]), int(month_key[5:7])
+    if month == 1:
+        return f"{year - 1:04d}-12"
+    return f"{year:04d}-{month - 1:02d}"
+
+
+def detect_internal_transfer_indices(
+    transactions: Sequence[Mapping[str, object]],
+    max_days: int = TRANSFER_MATCH_MAX_DAYS,
+) -> set[int]:
+    """Identify indices of internal self-transfers (honoring manual locks).
+
+    Detects:
+    - explicit is_transfer=True (persisted or manually locked)
+    - self-transfer narration keywords (when not transfer_locked=False)
+    - one-to-one exact-amount debit + credit pairs across DIFFERENT accounts within <= 2 days
+    """
+    flagged: set[int] = set()
+    by_amount: dict[int, list[int]] = defaultdict(list)
+
+    for idx, txn in enumerate(transactions):
+        if bool(txn.get("transfer_locked", False)):
+            if bool(txn.get("is_transfer", False)):
+                flagged.add(idx)
+            continue
+        if bool(txn.get("is_transfer", False)):
+            flagged.add(idx)
+        elif is_self_transfer_narration(
+            str(txn.get("merchant", "")), str(txn.get("description", ""))
+        ):
+            flagged.add(idx)
+        amt = int(txn.get("amount_minor", 0))
+        if amt > 0:
+            by_amount[amt].append(idx)
+
+    for _amt, idxs in by_amount.items():
+        if len(idxs) < 2:
+            continue
+        debits = [i for i in idxs if transactions[i].get("direction") == "debit"]
+        credits = [i for i in idxs if transactions[i].get("direction") == "credit"]
+        if not debits or not credits:
+            continue
+        pairs: list[tuple[int, int, int]] = []
+        for di in debits:
+            dr_acct = sanitize_account_label(str(transactions[di].get("account_label", ""))).lower()
+            try:
+                dr_date = _parse_iso(str(transactions[di].get("txn_date", "")))
+            except ValueError:
+                continue
+            for ci in credits:
+                cr_acct = sanitize_account_label(str(transactions[ci].get("account_label", ""))).lower()
+                if dr_acct == cr_acct:
+                    continue
+                try:
+                    cr_date = _parse_iso(str(transactions[ci].get("txn_date", "")))
+                except ValueError:
+                    continue
+                gap = abs((cr_date - dr_date).days)
+                if gap <= max_days:
+                    pairs.append((gap, di, ci))
+        pairs.sort()
+        used_d: set[int] = set()
+        used_c: set[int] = set()
+        for _gap, di, ci in pairs:
+            if di in used_d or ci in used_c:
+                continue
+            used_d.add(di)
+            used_c.add(ci)
+            flagged.add(di)
+            flagged.add(ci)
+
+    return flagged
+
+
+def partition_personal_transactions(
+    transactions: Sequence[Mapping[str, object]],
+    *,
+    include_reimbursable: bool = False,
+) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+    """Split transactions into (personal, transfers, reimbursables).
+
+    Internal self-transfers are always separated so moving own money never double-counts.
+    Reimbursable transactions are separated unless include_reimbursable=True.
+    """
+    transfer_idxs = detect_internal_transfer_indices(transactions)
+    personal: list[dict[str, object]] = []
+    transfers: list[dict[str, object]] = []
+    reimbursables: list[dict[str, object]] = []
+
+    for idx, txn in enumerate(transactions):
+        row = dict(txn)
+        is_trf = idx in transfer_idxs
+        is_rmb = bool(row.get("is_reimbursable", False))
+        row["is_transfer"] = is_trf
+        row["is_reimbursable"] = is_rmb
+        row["account_label"] = sanitize_account_label(str(row.get("account_label", "")))
+        if is_trf:
+            transfers.append(row)
+            continue
+        if is_rmb:
+            reimbursables.append(row)
+            if not include_reimbursable:
+                continue
+        personal.append(row)
+
+    return personal, transfers, reimbursables
 
 
 def _int_median(values: Sequence[int]) -> Decimal:
@@ -122,9 +265,12 @@ def detect_subscriptions(
     """Detect recurring debits, cadence, price hikes (>2%), and monthly/annual burn."""
     code = normalize_currency_code(currency)
     state_map = states or {}
+    transfer_idxs = detect_internal_transfer_indices(transactions)
 
     grouped: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for txn in transactions:
+    for idx, txn in enumerate(transactions):
+        if idx in transfer_idxs:
+            continue
         if txn.get("direction") != "debit":
             continue
         amt = int(txn.get("amount_minor", 0))
@@ -153,7 +299,7 @@ def detect_subscriptions(
         cadence_match = _match_cadence(meaningful_gaps)
         if not cadence_match:
             continue
-        cadence, step_days = cadence_match
+        cadence, _step_days = cadence_match
 
         amounts = [int(c["amount_minor"]) for c in cycles]
         latest_cat = str(cycles[-1].get("category", "Other"))
@@ -181,7 +327,7 @@ def detect_subscriptions(
         monthly_minor = monthly_equivalent_minor(latest_amt, cadence)
         annual_minor = annual_equivalent_minor(latest_amt, cadence)
         last_date = dates[-1]
-        next_date = last_date + dt.timedelta(days=step_days)
+        next_date = _advance_renewal_date(last_date, cadence)
         merchant_display = str(cycles[-1].get("merchant", merchant_key))
         state_entry = state_map.get(merchant_key, {})
         status = str(state_entry.get("status", "active"))
@@ -260,6 +406,367 @@ def detect_subscriptions(
     }
 
 
+def build_upcoming_renewals(
+    subscriptions_result: Mapping[str, object],
+    currency: str = "INR",
+    as_of: dt.date | str | None = None,
+    payday_days: int = 14,
+) -> dict[str, object]:
+    """Project upcoming renewal dates over 30/60/90 days + annual-plan savings hints."""
+    code = normalize_currency_code(currency)
+    if isinstance(as_of, str) and as_of.strip():
+        ref_date = _parse_iso(as_of.strip())
+    elif isinstance(as_of, dt.date):
+        ref_date = as_of
+    else:
+        ref_date = dt.date.today()
+
+    end_90 = ref_date + dt.timedelta(days=90)
+    max_stale_days = {
+        "weekly": 180,
+        "biweekly": 240,
+        "monthly": 400,
+        "quarterly": 480,
+        "yearly": 800,
+    }
+
+    events: list[dict[str, object]] = []
+    annual_hints: list[dict[str, object]] = []
+    subs_list = subscriptions_result.get("subscriptions", [])
+
+    for sub in subs_list:
+        if sub.get("status") != "active":
+            continue
+        cadence = str(sub.get("cadence", "monthly"))
+        try:
+            last_date = _parse_iso(str(sub["last_date"]))
+        except Exception:
+            continue
+        if (ref_date - last_date).days > max_stale_days.get(cadence, 400):
+            continue
+
+        amt_minor = int(sub["latest_amount_minor"])
+        # Always step from last_date by cycle index so Jan 31 -> Feb 28 -> Mar 31 stays anchored.
+        step_idx = 1
+        due = _advance_renewal_date(last_date, cadence, steps=step_idx)
+        while due < ref_date and step_idx < 80:
+            step_idx += 1
+            due = _advance_renewal_date(last_date, cadence, steps=step_idx)
+
+        occ_count = 0
+        while due <= end_90 and occ_count < 20:
+            days_until = (due - ref_date).days
+            bucket = "30" if days_until <= 30 else ("60" if days_until <= 60 else "90")
+            events.append(
+                {
+                    "merchant": str(sub["merchant"]),
+                    "category": str(sub["category"]),
+                    "cadence": cadence,
+                    "cadence_label": str(sub["cadence_label"]),
+                    "due_date": due.isoformat(),
+                    "days_until": days_until,
+                    "due_label": "Today" if days_until == 0 else f"In {days_until}d",
+                    "due_soon": days_until <= payday_days,
+                    "window_bucket": bucket,
+                    "amount_minor": amt_minor,
+                    "amount": decimal_str(amt_minor),
+                    "amount_fmt": format_minor(amt_minor, code),
+                    "price_hike": bool(sub.get("price_hike", False)),
+                }
+            )
+            step_idx += 1
+            occ_count += 1
+            due = _advance_renewal_date(last_date, cadence, steps=step_idx)
+
+        if cadence in ("monthly", "weekly", "biweekly") and str(sub.get("category", "")) == "Subscriptions":
+            annual_minor = int(sub["annual_minor"])
+            est_savings_minor = int(
+                ((Decimal(annual_minor) * ANNUAL_HINT_SAVINGS_PCT) / Decimal("100")).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            est_annual_plan_minor = annual_minor - est_savings_minor
+            if est_savings_minor > 0:
+                annual_hints.append(
+                    {
+                        "merchant": str(sub["merchant"]),
+                        "cadence_label": str(sub["cadence_label"]),
+                        "current_annual_minor": annual_minor,
+                        "current_annual": decimal_str(annual_minor),
+                        "current_annual_fmt": format_minor(annual_minor, code),
+                        "est_annual_plan_minor": est_annual_plan_minor,
+                        "est_annual_plan_fmt": format_minor(est_annual_plan_minor, code),
+                        "est_savings_minor": est_savings_minor,
+                        "est_savings": decimal_str(est_savings_minor),
+                        "est_savings_fmt": format_minor(est_savings_minor, code),
+                        "hint": f"Est. ~{ANNUAL_HINT_SAVINGS_PCT}% annual-plan discount (≈2 months free)",
+                    }
+                )
+
+    events.sort(key=lambda e: (str(e["due_date"]), str(e["merchant"]).lower()))
+    annual_hints.sort(key=lambda h: (-int(h["est_savings_minor"]), str(h["merchant"]).lower()))
+    annual_hints = annual_hints[:6]
+
+    ev_14 = [e for e in events if int(e["days_until"]) <= payday_days]
+    ev_30 = [e for e in events if int(e["days_until"]) <= 30]
+    ev_60 = [e for e in events if int(e["days_until"]) <= 60]
+    ev_90 = events
+
+    total_14 = sum(int(e["amount_minor"]) for e in ev_14)
+    total_30 = sum(int(e["amount_minor"]) for e in ev_30)
+    total_60 = sum(int(e["amount_minor"]) for e in ev_60)
+    total_90 = sum(int(e["amount_minor"]) for e in ev_90)
+    total_hint_savings = sum(int(h["est_savings_minor"]) for h in annual_hints)
+
+    return {
+        "as_of": ref_date.isoformat(),
+        "payday_days": int(payday_days),
+        "events": events,
+        "window_30": [e for e in events if e["window_bucket"] == "30"],
+        "window_60": [e for e in events if e["window_bucket"] == "60"],
+        "window_90": [e for e in events if e["window_bucket"] == "90"],
+        "count_14d": len(ev_14),
+        "count_30d": len(ev_30),
+        "count_60d": len(ev_60),
+        "count_90d": len(ev_90),
+        "total_14d_minor": total_14,
+        "total_14d": decimal_str(total_14),
+        "total_14d_fmt": format_minor(total_14, code),
+        "total_30d_minor": total_30,
+        "total_30d": decimal_str(total_30),
+        "total_30d_fmt": format_minor(total_30, code),
+        "total_60d_minor": total_60,
+        "total_60d": decimal_str(total_60),
+        "total_60d_fmt": format_minor(total_60, code),
+        "total_90d_minor": total_90,
+        "total_90d": decimal_str(total_90),
+        "total_90d_fmt": format_minor(total_90, code),
+        "annual_hints": annual_hints,
+        "total_est_annual_savings_minor": total_hint_savings,
+        "total_est_annual_savings": decimal_str(total_hint_savings),
+        "total_est_annual_savings_fmt": format_minor(total_hint_savings, code),
+    }
+
+
+def build_mom_comparison(
+    transactions: Sequence[Mapping[str, object]],
+    currency: str = "INR",
+    active_month: str = "",
+) -> dict[str, object]:
+    """Compare active month vs previous calendar month by category using exact Decimal math."""
+    code = normalize_currency_code(currency)
+    months = sorted(
+        {str(t.get("txn_date", ""))[:7] for t in transactions if len(str(t.get("txn_date", ""))) >= 7},
+        reverse=True,
+    )
+    target_month = active_month.strip() if active_month and active_month in months else (months[0] if months else "")
+    if not target_month:
+        return {
+            "has_comparison": False,
+            "current_month": "",
+            "previous_month": "",
+            "total_current_minor": 0,
+            "total_current_fmt": format_minor(0, code),
+            "total_prev_minor": 0,
+            "total_prev_fmt": format_minor(0, code),
+            "total_delta_minor": 0,
+            "total_delta": decimal_str(0),
+            "total_delta_fmt": format_minor(0, code, signed=True),
+            "total_delta_pct": None,
+            "total_status": "flat",
+            "categories": [],
+        }
+
+    prev_month = _prev_month_key(target_month)
+    curr_map: dict[str, int] = defaultdict(int)
+    prev_map: dict[str, int] = defaultdict(int)
+    has_prev = False
+
+    for t in transactions:
+        if t.get("direction") != "debit":
+            continue
+        t_month = str(t.get("txn_date", ""))[:7]
+        cat = str(t.get("category", "Other"))
+        amt = int(t.get("amount_minor", 0))
+        if t_month == target_month:
+            curr_map[cat] += amt
+        elif t_month == prev_month:
+            prev_map[cat] += amt
+            has_prev = True
+
+    if not has_prev:
+        has_prev = any(str(t.get("txn_date", ""))[:7] == prev_month for t in transactions)
+
+    all_cats = sorted(set(curr_map.keys()) | set(prev_map.keys()))
+    rows: list[dict[str, object]] = []
+    for cat in all_cats:
+        c_val = curr_map.get(cat, 0)
+        p_val = prev_map.get(cat, 0)
+        delta = c_val - p_val
+        if c_val > 0 and p_val == 0:
+            status, arrow, delta_pct = "new", "NEW", None
+        elif c_val == 0 and p_val > 0:
+            status, arrow, delta_pct = "stopped", "STOP", "-100.0"
+        elif delta > 0:
+            status, arrow = "up", "↑"
+            delta_pct = f"{pct_decimal(delta, p_val):.1f}"
+        elif delta < 0:
+            status, arrow = "down", "↓"
+            delta_pct = f"{pct_decimal(delta, p_val):.1f}"
+        else:
+            status, arrow, delta_pct = "flat", "→", "0.0"
+
+        rows.append(
+            {
+                "category": cat,
+                "current_minor": c_val,
+                "current": decimal_str(c_val),
+                "current_fmt": format_minor(c_val, code),
+                "prev_minor": p_val,
+                "prev": decimal_str(p_val),
+                "prev_fmt": format_minor(p_val, code),
+                "delta_minor": delta,
+                "delta": decimal_str(delta),
+                "delta_fmt": format_minor(delta, code, signed=True),
+                "delta_pct": delta_pct,
+                "status": status,
+                "arrow": arrow,
+            }
+        )
+
+    rows.sort(key=lambda r: (-abs(int(r["delta_minor"])), str(r["category"])))
+    total_curr = sum(curr_map.values())
+    total_prev = sum(prev_map.values())
+    total_delta = total_curr - total_prev
+    total_pct = f"{pct_decimal(total_delta, total_prev):.1f}" if total_prev > 0 else None
+    total_status = "up" if total_delta > 0 else ("down" if total_delta < 0 else "flat")
+
+    return {
+        "has_comparison": has_prev,
+        "current_month": target_month,
+        "previous_month": prev_month,
+        "total_current_minor": total_curr,
+        "total_current": decimal_str(total_curr),
+        "total_current_fmt": format_minor(total_curr, code),
+        "total_prev_minor": total_prev,
+        "total_prev": decimal_str(total_prev),
+        "total_prev_fmt": format_minor(total_prev, code),
+        "total_delta_minor": total_delta,
+        "total_delta": decimal_str(total_delta),
+        "total_delta_fmt": format_minor(total_delta, code, signed=True),
+        "total_delta_pct": total_pct,
+        "total_status": total_status,
+        "categories": rows,
+    }
+
+
+def detect_anomalies(
+    transactions: Sequence[Mapping[str, object]],
+    currency: str = "INR",
+    month_filter: str = "",
+    multiplier: Decimal = ANOMALY_MULTIPLIER,
+    min_samples: int = ANOMALY_MIN_SAMPLES,
+) -> dict[str, object]:
+    """Flag one-off debits strictly > multiplier * category median when category has >= min_samples debits.
+
+    Suppresses recurring fixed charges (same merchant + exact amount occurring >= 2 times
+    at least 10 days apart, e.g. monthly rent or steady subscriptions) so alerts stay actionable.
+    """
+    code = normalize_currency_code(currency)
+    transfer_idxs = detect_internal_transfer_indices(transactions)
+    by_cat: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    pair_dates: dict[tuple[str, int], list[dt.date]] = defaultdict(list)
+
+    for idx, txn in enumerate(transactions):
+        if idx in transfer_idxs:
+            continue
+        if txn.get("direction") != "debit":
+            continue
+        amt = int(txn.get("amount_minor", 0))
+        if amt <= 0:
+            continue
+        cat = str(txn.get("category", "Other"))
+        by_cat[cat].append(txn)
+        m_key = str(txn.get("merchant", "")).strip().lower()
+        if m_key:
+            try:
+                pair_dates[(m_key, amt)].append(_parse_iso(str(txn.get("txn_date", ""))))
+            except ValueError:
+                pass
+
+    recurring_pairs: set[tuple[str, int]] = set()
+    for pair, dates in pair_dates.items():
+        if len(dates) >= 2 and (max(dates) - min(dates)).days >= 10:
+            recurring_pairs.add(pair)
+
+    alerts: list[dict[str, object]] = []
+    for cat, rows in by_cat.items():
+        if len(rows) < min_samples:
+            continue
+        amounts = [int(r["amount_minor"]) for r in rows]
+        median_dec = _int_median(amounts)
+        if median_dec <= 0:
+            continue
+        threshold = median_dec * multiplier
+        med_rounded = int(median_dec.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        for r in rows:
+            t_date = str(r.get("txn_date", ""))
+            if month_filter and not t_date.startswith(month_filter):
+                continue
+            amt = int(r["amount_minor"])
+            m_key = str(r.get("merchant", "")).strip().lower()
+            if (m_key, amt) in recurring_pairs:
+                continue
+            if Decimal(amt) <= threshold:
+                continue
+            ratio = (Decimal(amt) / median_dec).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            excess = max(0, amt - med_rounded)
+            alerts.append(
+                {
+                    "txn_id": r.get("id"),
+                    "txn_date": t_date,
+                    "merchant": str(r.get("merchant", "Unknown")),
+                    "description": str(r.get("description", "")),
+                    "category": cat,
+                    "account_label": sanitize_account_label(str(r.get("account_label", ""))),
+                    "amount_minor": amt,
+                    "amount": decimal_str(amt),
+                    "amount_fmt": format_minor(amt, code),
+                    "category_median_minor": med_rounded,
+                    "category_median": decimal_str(med_rounded),
+                    "category_median_fmt": format_minor(med_rounded, code),
+                    "multiplier": f"{ratio:.1f}",
+                    "sample_size": len(rows),
+                    "excess_minor": excess,
+                    "excess": decimal_str(excess),
+                    "excess_fmt": format_minor(excess, code),
+                    "explanation": (
+                        f"{ratio:.1f}× your {cat} median "
+                        f"({format_minor(med_rounded, code)} across {len(rows)} debits)"
+                    ),
+                }
+            )
+
+    alerts.sort(
+        key=lambda a: (
+            Decimal(str(a["multiplier"])),
+            int(a["amount_minor"]),
+            str(a["txn_date"]),
+        ),
+        reverse=True,
+    )
+    total_excess = sum(int(a["excess_minor"]) for a in alerts)
+    return {
+        "alerts": alerts,
+        "count": len(alerts),
+        "threshold_multiplier": f"{multiplier:.1f}",
+        "min_samples": int(min_samples),
+        "total_excess_minor": total_excess,
+        "total_excess": decimal_str(total_excess),
+        "total_excess_fmt": format_minor(total_excess, code),
+    }
+
+
 def detect_duplicates(
     transactions: Sequence[Mapping[str, object]],
     currency: str = "INR",
@@ -267,9 +774,12 @@ def detect_duplicates(
 ) -> dict[str, object]:
     """Detect accidental double-charges: same merchant + exact amount within 48 hours."""
     code = normalize_currency_code(currency)
+    transfer_idxs = detect_internal_transfer_indices(transactions)
     grouped: dict[tuple[str, int], list[Mapping[str, object]]] = defaultdict(list)
 
-    for txn in transactions:
+    for idx, txn in enumerate(transactions):
+        if idx in transfer_idxs:
+            continue
         if txn.get("direction") != "debit":
             continue
         amt = int(txn.get("amount_minor", 0))
@@ -338,18 +848,93 @@ def build_cashflow_summary(
     budgets: Sequence[Mapping[str, object]] | None = None,
     currency: str = "INR",
     month_filter: str = "",
+    *,
+    include_reimbursable: bool = False,
+    account_filter: str = "",
 ) -> dict[str, object]:
-    """Compute exact Decimal cashflow totals, monthly series, category shares, and budgets."""
+    """Compute exact Decimal cashflow totals, monthly series, category shares, and budgets.
+
+    Internal self-transfers are always excluded from personal Income/Spend totals.
+    Reimbursable expenses are excluded from personal burn unless include_reimbursable=True.
+    """
     code = normalize_currency_code(currency)
+    acct_filter_clean = account_filter.strip()
+    acct_filter_lc = acct_filter_clean.lower()
+
+    # Partition across all accounts first so cross-account self-transfers always match!
+    all_personal, all_transfers, all_reimbursables = partition_personal_transactions(
+        transactions, include_reimbursable=include_reimbursable
+    )
+
+    # Account directory summary across all stored rows (for multi-account dropdown & badges).
+    acct_stats: dict[str, dict[str, object]] = {}
+    transfer_idxs_all = detect_internal_transfer_indices(transactions)
+    for idx, t in enumerate(transactions):
+        label = sanitize_account_label(str(t.get("account_label", "")))
+        key = label.lower()
+        if key not in acct_stats:
+            acct_stats[key] = {
+                "account_label": label,
+                "txn_count": 0,
+                "spend_minor": 0,
+                "income_minor": 0,
+                "transfer_count": 0,
+                "reimbursable_count": 0,
+            }
+        entry = acct_stats[key]
+        entry["txn_count"] = int(entry["txn_count"]) + 1
+        amt = int(t.get("amount_minor", 0))
+        if idx in transfer_idxs_all:
+            entry["transfer_count"] = int(entry["transfer_count"]) + 1
+            continue
+        if bool(t.get("is_reimbursable", False)):
+            entry["reimbursable_count"] = int(entry["reimbursable_count"]) + 1
+            if not include_reimbursable:
+                continue
+        if t.get("direction") == "credit":
+            entry["income_minor"] = int(entry["income_minor"]) + amt
+        else:
+            entry["spend_minor"] = int(entry["spend_minor"]) + amt
+
+    accounts_out: list[dict[str, object]] = []
+    for item in sorted(acct_stats.values(), key=lambda x: str(x["account_label"]).lower()):
+        accounts_out.append(
+            {
+                "account_label": item["account_label"],
+                "txn_count": item["txn_count"],
+                "spend_minor": item["spend_minor"],
+                "spend_fmt": format_minor(int(item["spend_minor"]), code),
+                "income_minor": item["income_minor"],
+                "income_fmt": format_minor(int(item["income_minor"]), code),
+                "transfer_count": item["transfer_count"],
+                "reimbursable_count": item["reimbursable_count"],
+            }
+        )
+
+    if acct_filter_lc:
+        personal_txns = [
+            t for t in all_personal if t["account_label"].lower() == acct_filter_lc
+        ]
+        transfer_txns = [
+            t for t in all_transfers if t["account_label"].lower() == acct_filter_lc
+        ]
+        reimb_txns = [
+            t for t in all_reimbursables if t["account_label"].lower() == acct_filter_lc
+        ]
+    else:
+        personal_txns = all_personal
+        transfer_txns = all_transfers
+        reimb_txns = all_reimbursables
+
     all_months_set = sorted(
-        {str(t["txn_date"])[:7] for t in transactions if len(str(t.get("txn_date", ""))) >= 7},
+        {str(t["txn_date"])[:7] for t in personal_txns if len(str(t.get("txn_date", ""))) >= 7},
         reverse=True,
     )
     active_month = month_filter.strip() if month_filter and month_filter in all_months_set else ""
 
     # Monthly cashflow always spans all months for the trend chart.
     monthly_map: dict[str, dict[str, int]] = defaultdict(lambda: {"income": 0, "spend": 0})
-    for t in transactions:
+    for t in personal_txns:
         mkey = str(t.get("txn_date", ""))[:7]
         if not mkey:
             continue
@@ -379,17 +964,25 @@ def build_cashflow_summary(
             }
         )
 
-    scoped_txns = (
-        [t for t in transactions if str(t.get("txn_date", "")).startswith(active_month)]
-        if active_month
-        else list(transactions)
-    )
+    def _in_month(rows: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
+        if not active_month:
+            return list(rows)
+        return [r for r in rows if str(r.get("txn_date", "")).startswith(active_month)]
+
+    scoped_txns = _in_month(personal_txns)
+    scoped_transfers = _in_month(transfer_txns)
+    scoped_reimb = _in_month(reimb_txns)
 
     total_income = sum(int(t["amount_minor"]) for t in scoped_txns if t.get("direction") == "credit")
     total_spend = sum(int(t["amount_minor"]) for t in scoped_txns if t.get("direction") == "debit")
     net_savings = total_income - total_spend
     savings_rate = (
         f"{pct_decimal(net_savings, total_income):.1f}" if total_income > 0 else None
+    )
+
+    excluded_transfers_minor = sum(int(t["amount_minor"]) for t in scoped_transfers)
+    excluded_reimb_minor = sum(
+        int(t["amount_minor"]) for t in scoped_reimb if t.get("direction") == "debit"
     )
 
     # Category totals (debits only).
@@ -419,7 +1012,7 @@ def build_cashflow_summary(
     budget_month = active_month or (all_months_set[0] if all_months_set else "")
     budget_month_spend: dict[str, int] = defaultdict(int)
     if budget_month:
-        for t in transactions:
+        for t in personal_txns:
             if t.get("direction") == "debit" and str(t.get("txn_date", "")).startswith(budget_month):
                 budget_month_spend[str(t.get("category", "Other"))] += int(t["amount_minor"])
 
@@ -508,21 +1101,32 @@ def build_cashflow_summary(
             "amount_minor": int(m["amount_minor"]),
             "amount": decimal_str(int(m["amount_minor"])),
             "amount_fmt": format_minor(int(m["amount_minor"]), code),
+            "share_pct": f"{pct_decimal(int(m['amount_minor']), total_spend):.1f}",
         }
         for m in top_merchants_raw
     ]
 
     share_sum = sum((Decimal(str(c["share_pct"])) for c in categories_out), Decimal("0.0"))
+    mom = build_mom_comparison(personal_txns, currency=code, active_month=active_month)
 
     return {
         "currency": code,
         "currency_symbol": SUPPORTED_CURRENCIES[code],
         "active_month": active_month,
+        "active_account": acct_filter_clean,
+        "include_reimbursable": bool(include_reimbursable),
         "budget_month": budget_month,
         "available_months": all_months_set,
+        "accounts": accounts_out,
         "transaction_count": len(scoped_txns),
         "debit_count": sum(1 for t in scoped_txns if t.get("direction") == "debit"),
         "credit_count": sum(1 for t in scoped_txns if t.get("direction") == "credit"),
+        "excluded_transfers_count": len(scoped_transfers),
+        "excluded_transfers_minor": excluded_transfers_minor,
+        "excluded_transfers_fmt": format_minor(excluded_transfers_minor, code),
+        "excluded_reimbursable_count": len(scoped_reimb),
+        "excluded_reimbursable_minor": excluded_reimb_minor,
+        "excluded_reimbursable_fmt": format_minor(excluded_reimb_minor, code),
         "total_income_minor": total_income,
         "total_income": decimal_str(total_income),
         "total_income_fmt": format_minor(total_income, code),
@@ -537,13 +1141,20 @@ def build_cashflow_summary(
         "categories": categories_out,
         "monthly_series": monthly_series,
         "top_merchants": top_merchants,
+        "mom": mom,
         "budgets": budget_status_list,
         "budget_alerts": budget_alerts,
     }
 
 
 def build_full_report(
-    store: SubGuardStore, currency: str = "", month: str = ""
+    store: SubGuardStore,
+    currency: str = "",
+    month: str = "",
+    *,
+    include_reimbursable: bool = False,
+    account: str = "",
+    as_of: dt.date | str | None = None,
 ) -> dict[str, object]:
     """Assemble the complete offline dashboard report from SQLite store."""
     active_currency = normalize_currency_code(currency) if currency else store.get_currency()
@@ -553,11 +1164,31 @@ def build_full_report(
     states = store.get_subscription_states()
     imports = store.list_imports()
 
-    summary = build_cashflow_summary(
-        all_txns, budgets=budgets, currency=active_currency, month_filter=month
+    personal_all, _transfers_all, _reimb_all = partition_personal_transactions(
+        all_txns, include_reimbursable=include_reimbursable
     )
-    subscriptions = detect_subscriptions(all_txns, states=states, currency=active_currency)
-    duplicates = detect_duplicates(all_txns, currency=active_currency)
+    if account and account.strip():
+        acct_lc = account.strip().lower()
+        scoped_personal = [t for t in personal_all if t["account_label"].lower() == acct_lc]
+    else:
+        scoped_personal = personal_all
+
+    summary = build_cashflow_summary(
+        all_txns,
+        budgets=budgets,
+        currency=active_currency,
+        month_filter=month,
+        include_reimbursable=include_reimbursable,
+        account_filter=account,
+    )
+    subscriptions = detect_subscriptions(scoped_personal, states=states, currency=active_currency)
+    renewals = build_upcoming_renewals(
+        subscriptions, currency=active_currency, as_of=as_of
+    )
+    duplicates = detect_duplicates(scoped_personal, currency=active_currency)
+    anomalies = detect_anomalies(
+        scoped_personal, currency=active_currency, month_filter=summary["active_month"]
+    )
     price_hikes = [s for s in subscriptions["subscriptions"] if s["price_hike"] and s["status"] == "active"]
 
     return {
@@ -568,9 +1199,12 @@ def build_full_report(
             for k, v in SUPPORTED_CURRENCIES.items()
         ],
         "categories_catalog": list(DEFAULT_CATEGORIES),
+        "default_account_label": DEFAULT_ACCOUNT_LABEL,
         "summary": summary,
         "subscriptions": subscriptions,
+        "renewals": renewals,
         "duplicates": duplicates,
+        "anomalies": anomalies,
         "price_hikes": price_hikes,
         "rules": rules,
         "imports": imports,
@@ -578,6 +1212,7 @@ def build_full_report(
             int(duplicates["count"])
             + len(price_hikes)
             + len(summary["budget_alerts"])
+            + int(anomalies["count"])
         ),
     }
 
@@ -588,7 +1223,19 @@ def export_transactions_csv(transactions: Sequence[Mapping[str, object]]) -> str
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(
         csv_row_safe(
-            ("Date", "Merchant", "Description", "Direction", "Amount", "Currency", "Category", "Reference")
+            (
+                "Date",
+                "Merchant",
+                "Description",
+                "Direction",
+                "Amount",
+                "Currency",
+                "Category",
+                "Account",
+                "Reimbursable",
+                "Transfer",
+                "Reference",
+            )
         )
     )
     for txn in transactions:
@@ -603,6 +1250,9 @@ def export_transactions_csv(transactions: Sequence[Mapping[str, object]]) -> str
                     amt_str,
                     txn.get("currency", ""),
                     txn.get("category", ""),
+                    txn.get("account_label", DEFAULT_ACCOUNT_LABEL),
+                    "yes" if bool(txn.get("is_reimbursable", False)) else "no",
+                    "yes" if bool(txn.get("is_transfer", False)) else "no",
                     txn.get("reference", ""),
                 )
             )

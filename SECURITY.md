@@ -13,12 +13,14 @@ SubGuard is designed to run strictly offline on your own computer:
 - **SQLite hardening:** `PRAGMA trusted_schema=OFF`, `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, and strictly parameterized queries.
 - **CSV formula injection protection:** Exported CSV cells beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` (including after leading spaces) are prefixed with a single quote `'`.
 - **Upload guardrails:** Extensions are allowlisted (`.csv`, `.tsv`, `.txt`, `.pdf`) and uploads are capped at 16 MB.
+- **Memory-only PDF password handling:** Passwords entered to unlock encrypted PDF statements (`autocomplete="off"` in the UI, `--pdf-password` or `getpass` in the CLI) are passed strictly in memory to `pypdf`/`PyPDF2`, cleared immediately after upload, capped at 256 characters, scrubbed from error/warning messages, and never written to SQLite, Flask sessions, logs, or responses.
 
 ## Supported Versions
 
 | Version | Supported |
 | ------- | --------- |
-| 1.0.x   | Yes       |
+| 1.1.x   | Yes       |
+| 1.0.x   | Security fixes only |
 
 ## Reporting a Vulnerability
 

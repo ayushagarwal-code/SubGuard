@@ -18,8 +18,14 @@ from . import __app_name__, __version__
 from .analyzer import build_full_report, export_summary_json, export_transactions_csv
 from .categorizer import DEFAULT_CATEGORIES, is_valid_category
 from .money import CURRENCY_LABELS, SUPPORTED_CURRENCIES, normalize_currency_code, parse_amount_to_minor
-from .parser import PDF_BACKEND, generate_demo_csv, parse_statement_bytes
-from .store import SubGuardStore
+from .parser import (
+    PDF_BACKEND,
+    PdfPasswordError,
+    PdfPasswordRequiredError,
+    generate_demo_bundle,
+    parse_statement_bytes,
+)
+from .store import DEFAULT_ACCOUNT_LABEL, SubGuardStore, sanitize_account_label
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5064
@@ -126,6 +132,14 @@ def _json_body() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _parse_bool_flag(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return int(raw) != 0
+    return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def create_app(
     data_dir: str | Path | None = None,
     port: int = DEFAULT_PORT,
@@ -198,6 +212,7 @@ def create_app(
             active_currency=store.get_currency(),
             currencies=currencies,
             categories=list(DEFAULT_CATEGORIES),
+            default_account_label=DEFAULT_ACCOUNT_LABEL,
             pdf_backend=PDF_BACKEND or "unavailable",
         )
 
@@ -217,9 +232,21 @@ def create_app(
         _ensure_csrf_token()
         month = request.args.get("month", "").strip()
         currency = request.args.get("currency", "").strip()
-        report = build_full_report(store, currency=currency, month=month)
+        account = request.args.get("account", "").strip()
+        include_reimbursable = _parse_bool_flag(request.args.get("include_reimbursable", ""))
+        report = build_full_report(
+            store,
+            currency=currency,
+            month=month,
+            include_reimbursable=include_reimbursable,
+            account=account,
+        )
         report["ok"] = True
         return jsonify(report)
+
+    @app.route("/api/accounts", methods=["GET"])
+    def api_accounts() -> Response:
+        return jsonify({"ok": True, "accounts": store.list_accounts()})
 
     @app.route("/api/transactions", methods=["GET"])
     def api_transactions() -> Response:
@@ -227,6 +254,9 @@ def create_app(
         category = request.args.get("category", "").strip()
         direction = request.args.get("direction", "").strip()
         month = request.args.get("month", "").strip()
+        account = request.args.get("account", "").strip()
+        reimbursable = request.args.get("reimbursable", "").strip().lower()
+        transfer = request.args.get("transfer", "").strip().lower()
         sort = request.args.get("sort", "date_desc").strip()
         limit_raw = request.args.get("limit", "1000").strip()
         try:
@@ -238,10 +268,20 @@ def create_app(
             category=category,
             direction=direction,
             month=month,
+            account=account,
+            reimbursable=reimbursable,
+            transfer=transfer,
             sort=sort,
             limit=limit,
         )
-        return jsonify({"ok": True, "transactions": txns, "count": len(txns)})
+        return jsonify(
+            {
+                "ok": True,
+                "transactions": txns,
+                "count": len(txns),
+                "accounts": store.list_accounts(),
+            }
+        )
 
     @app.route("/api/settings/currency", methods=["POST"])
     def api_set_currency() -> tuple[Response, int]:
@@ -276,13 +316,28 @@ def create_app(
             return jsonify({"ok": False, "error": "Uploaded file is empty."}), 400
 
         requested_curr = request.form.get("currency", "").strip()
+        account_label = sanitize_account_label(request.form.get("account_label", ""))
         fallback_curr = (
             normalize_currency_code(requested_curr) if requested_curr else store.get_currency()
         )
+        # Memory-only PDF password: never logged, never stored in SQLite/session, never echoed.
+        pdf_password = request.form.get("pdf_password", "")
         try:
-            parsed = parse_statement_bytes(safe_name, raw_bytes, default_currency=fallback_curr)
+            parsed = parse_statement_bytes(
+                safe_name,
+                raw_bytes,
+                default_currency=fallback_curr,
+                pdf_password=pdf_password if pdf_password else None,
+            )
+        except (PdfPasswordRequiredError, PdfPasswordError) as exc:
+            return jsonify({"ok": False, "error": str(exc), "needs_password": True}), 400
         except Exception as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            msg = str(exc)
+            if pdf_password:
+                msg = msg.replace(pdf_password, "[REDACTED]")
+            return jsonify({"ok": False, "error": msg}), 400
+        finally:
+            pdf_password = ""
 
         if not parsed.transactions:
             return (
@@ -309,6 +364,7 @@ def create_app(
             file_type=parsed.file_type,
             currency=parsed.detected_currency,
             skipped_rows=parsed.skipped_rows,
+            account_label=account_label,
         )
         return (
             jsonify(
@@ -331,20 +387,42 @@ def create_app(
             normalize_currency_code(raw_curr) if raw_curr else store.get_currency()
         )
         store.set_currency(active_curr)
-        csv_text = generate_demo_csv(active_curr)
-        parsed = parse_statement_bytes(
-            f"alex-demo-{active_curr.lower()}.csv",
-            csv_text.encode("utf-8"),
-            default_currency=active_curr,
-        )
-        summary = store.import_drafts(
-            parsed.transactions,
-            filename=f"alex-demo-{active_curr.lower()}.csv",
-            file_type="demo",
-            currency=active_curr,
-            skipped_rows=parsed.skipped_rows,
-        )
-        return jsonify({"ok": True, "import": summary, "currency": active_curr}), 200
+        bundle = generate_demo_bundle(active_curr)
+        total_rows = 0
+        inserted_rows = 0
+        duplicate_rows = 0
+        skipped_rows = 0
+        auto_transfers = 0
+        last_summary: dict[str, object] = {}
+        for filename, drafts in bundle:
+            acct = drafts[0].account_label if drafts else DEFAULT_ACCOUNT_LABEL
+            res = store.import_drafts(
+                drafts,
+                filename=filename,
+                file_type="demo",
+                currency=active_curr,
+                skipped_rows=0,
+                account_label=acct,
+            )
+            total_rows += int(res["total_rows"])
+            inserted_rows += int(res["inserted_rows"])
+            duplicate_rows += int(res["duplicate_rows"])
+            skipped_rows += int(res["skipped_rows"])
+            auto_transfers += int(res.get("auto_transfers_flagged", 0))
+            last_summary = res
+
+        combined = {
+            "import_id": last_summary.get("import_id", 0),
+            "filename": f"alex-demo-multi-account-{active_curr.lower()} ({len(bundle)} files)",
+            "file_type": "demo",
+            "currency": active_curr,
+            "total_rows": total_rows,
+            "inserted_rows": inserted_rows,
+            "duplicate_rows": duplicate_rows,
+            "skipped_rows": skipped_rows,
+            "auto_transfers_flagged": auto_transfers,
+        }
+        return jsonify({"ok": True, "import": combined, "currency": active_curr}), 200
 
     @app.route("/api/clear", methods=["POST"])
     def api_clear() -> tuple[Response, int]:
@@ -357,13 +435,36 @@ def create_app(
     @app.route("/api/transactions/<int:txn_id>", methods=["PATCH", "PUT"])
     def api_update_transaction(txn_id: int) -> tuple[Response, int]:
         body = _json_body()
-        category = str(body.get("category", "")).strip()
-        create_rule = bool(body.get("create_rule", False))
-        if not is_valid_category(category):
-            return jsonify({"ok": False, "error": "Invalid category."}), 400
+        category: str | None = None
+        if "category" in body and body.get("category") is not None:
+            category = str(body.get("category", "")).strip()
+            if not is_valid_category(category):
+                return jsonify({"ok": False, "error": "Invalid category."}), 400
+        create_rule = _parse_bool_flag(body.get("create_rule", False))
+
+        account_label: str | None = None
+        if "account_label" in body and body.get("account_label") is not None:
+            account_label = sanitize_account_label(str(body.get("account_label", "")))
+
+        is_reimbursable: bool | None = None
+        if "is_reimbursable" in body and body.get("is_reimbursable") is not None:
+            is_reimbursable = _parse_bool_flag(body.get("is_reimbursable"))
+
+        is_transfer: bool | None = None
+        if "is_transfer" in body and body.get("is_transfer") is not None:
+            is_transfer = _parse_bool_flag(body.get("is_transfer"))
+
+        if category is None and account_label is None and is_reimbursable is None and is_transfer is None:
+            return jsonify({"ok": False, "error": "No transaction fields provided to update."}), 400
+
         try:
-            updated = store.update_transaction_category(
-                txn_id, category=category, create_rule=create_rule
+            updated = store.update_transaction(
+                txn_id,
+                category=category,
+                create_rule=create_rule,
+                account_label=account_label,
+                is_reimbursable=is_reimbursable,
+                is_transfer=is_transfer,
             )
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -439,6 +540,9 @@ def create_app(
             category=request.args.get("category", "").strip(),
             direction=request.args.get("direction", "").strip(),
             month=request.args.get("month", "").strip(),
+            account=request.args.get("account", "").strip(),
+            reimbursable=request.args.get("reimbursable", "").strip().lower(),
+            transfer=request.args.get("transfer", "").strip().lower(),
             sort="date_desc",
         )
         payload = export_transactions_csv(txns)
@@ -455,7 +559,15 @@ def create_app(
     def api_export_json() -> Response:
         month = request.args.get("month", "").strip()
         currency = request.args.get("currency", "").strip()
-        report = build_full_report(store, currency=currency, month=month)
+        account = request.args.get("account", "").strip()
+        include_reimbursable = _parse_bool_flag(request.args.get("include_reimbursable", ""))
+        report = build_full_report(
+            store,
+            currency=currency,
+            month=month,
+            include_reimbursable=include_reimbursable,
+            account=account,
+        )
         payload = export_summary_json(report)
         return Response(
             payload,

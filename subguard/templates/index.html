@@ -41,22 +41,22 @@
         <div class="guide-step">
           <span class="step-num">1</span>
           <div>
-            <strong>Export your statement</strong>
-            <p>Download a CSV or text-based PDF statement from your bank or UPI app — or click <em>Load Demo Data</em> to explore safely.</p>
+            <strong>Export &amp; tag account</strong>
+            <p>Download a CSV or PDF statement (encrypted PDFs unlock in memory only) and label the account — or click <em>Load Demo Data</em>.</p>
           </div>
         </div>
         <div class="guide-step">
           <span class="step-num">2</span>
           <div>
             <strong>Import locally</strong>
-            <p>Drop it into the Import tab. Files are parsed strictly on your machine and deduplicated via SHA-256 fingerprints.</p>
+            <p>Files are parsed offline, deduplicated via SHA-256, and cross-account self-transfers are excluded automatically.</p>
           </div>
         </div>
         <div class="guide-step">
           <span class="step-num">3</span>
           <div>
-            <strong>Catch leaks &amp; hikes</strong>
-            <p>Spot recurring subscriptions, &gt;2% price hikes, accidental double-charges within 48 hours, and budget warnings.</p>
+            <strong>Plan ahead &amp; spot spikes</strong>
+            <p>Track 30/60/90-day renewals, MoM deltas, &gt;2.5× unusual-spend anomalies, &gt;2% hikes, and 48h double-charges.</p>
           </div>
         </div>
       </div>
@@ -86,6 +86,14 @@
             <select id="overview-month-filter" class="select-control">
               <option value="">All Months</option>
             </select>
+            <label class="field-label" for="overview-account-filter">Account</label>
+            <select id="overview-account-filter" class="select-control">
+              <option value="">All Accounts</option>
+            </select>
+            <label class="toggle-chip" for="toggle-reimbursable">
+              <input type="checkbox" id="toggle-reimbursable">
+              <span>Include Reimbursable</span>
+            </label>
           </div>
           <div class="toolbar-right">
             <a id="link-export-csv" class="btn btn-secondary btn-sm" href="/api/export/csv">Export CSV</a>
@@ -116,6 +124,11 @@
           </article>
         </div>
 
+        <div id="overview-exclusion-strip" class="info-strip is-hidden">
+          <span id="overview-exclusion-text"></span>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-jump-transfers">View in Transactions</button>
+        </div>
+
         <div id="overview-alert-strip" class="alert-strip is-hidden">
           <div id="overview-alert-text"></div>
           <button type="button" class="btn btn-sm btn-warning" id="btn-jump-alerts">Review Alerts</button>
@@ -123,7 +136,7 @@
 
         <div id="empty-state" class="empty-state is-hidden">
           <h2>No transactions yet</h2>
-          <p>Drop a bank/UPI CSV or PDF statement in the Import tab, or load our fictional demo statement for Alex to see charts, price hikes, and double-charges right away.</p>
+          <p>Drop a bank/UPI CSV or PDF statement in the Import tab, or load our multi-account fictional demo dataset for Alex to explore renewals, MoM deltas, anomalies, self-transfers, and double-charges right away.</p>
           <div class="empty-actions">
             <button type="button" class="btn btn-primary" id="btn-empty-demo">Load Demo Data</button>
             <button type="button" class="btn btn-secondary" id="btn-empty-import">Import Statement</button>
@@ -153,10 +166,43 @@
           </article>
         </div>
 
+        <div id="overview-insights-row" class="content-grid-2 mt-16">
+          <article class="card">
+            <div class="card-header">
+              <h2>Month-over-Month Change</h2>
+              <span class="pill pill-muted" id="mom-period-pill">—</span>
+            </div>
+            <div id="mom-summary-bar" class="mom-summary-bar is-hidden"></div>
+            <div id="mom-list" class="mom-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h2>Upcoming Renewals (30 Days)</h2>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-jump-renewals">Full 90d Timeline</button>
+            </div>
+            <div class="mini-kpi-row">
+              <div class="mini-kpi mini-kpi-soon">
+                <span>Due ≤14d</span>
+                <strong id="ov-ren-14d">—</strong>
+              </div>
+              <div class="mini-kpi">
+                <span>Next 30d</span>
+                <strong id="ov-ren-30d">—</strong>
+              </div>
+              <div class="mini-kpi">
+                <span>Next 90d</span>
+                <strong id="ov-ren-90d">—</strong>
+              </div>
+            </div>
+            <div id="overview-renewals-list" class="renewal-preview-list mt-12"></div>
+          </article>
+        </div>
+
         <article class="card mt-16" id="top-merchants-card">
           <div class="card-header">
-            <h2>Top Merchants</h2>
-            <span class="muted-note">Ranked by total debit spend</span>
+            <h2>Top Merchants Leaderboard</h2>
+            <span class="muted-note">Ranked by personal debit spend (with % share)</span>
           </div>
           <div class="table-wrap">
             <table class="data-table">
@@ -165,6 +211,7 @@
                   <th>Merchant</th>
                   <th>Category</th>
                   <th class="text-right">Transactions</th>
+                  <th class="text-right">Share %</th>
                   <th class="text-right">Total Spend</th>
                 </tr>
               </thead>
@@ -201,6 +248,58 @@
 
         <article class="card mt-16">
           <div class="card-header">
+            <h2>Upcoming Renewals Timeline (30 / 60 / 90 Days)</h2>
+            <span class="muted-note" id="renewals-asof-note">Projected from active recurring charges</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="timeline-kpi timeline-kpi-soon">
+              <span class="kpi-label">Due ≤14d (Next Payday)</span>
+              <strong class="kpi-value text-amber" id="ren-kpi-14d">—</strong>
+              <span class="kpi-meta" id="ren-kpi-14d-meta">0 charges due soon</span>
+            </div>
+            <div class="timeline-kpi">
+              <span class="kpi-label">Next 30 Days</span>
+              <strong class="kpi-value" id="ren-kpi-30d">—</strong>
+              <span class="kpi-meta" id="ren-kpi-30d-meta">0 charges</span>
+            </div>
+            <div class="timeline-kpi">
+              <span class="kpi-label">Next 60 Days</span>
+              <strong class="kpi-value" id="ren-kpi-60d">—</strong>
+              <span class="kpi-meta" id="ren-kpi-60d-meta">0 charges cumulative</span>
+            </div>
+            <div class="timeline-kpi">
+              <span class="kpi-label">Next 90 Days</span>
+              <strong class="kpi-value text-indigo" id="ren-kpi-90d">—</strong>
+              <span class="kpi-meta" id="ren-kpi-90d-meta">0 charges cumulative</span>
+            </div>
+          </div>
+          <div class="timeline-grid">
+            <div class="timeline-lane">
+              <div class="timeline-lane-head">Days 0–30</div>
+              <div id="timeline-30" class="timeline-items"></div>
+            </div>
+            <div class="timeline-lane">
+              <div class="timeline-lane-head">Days 31–60</div>
+              <div id="timeline-60" class="timeline-items"></div>
+            </div>
+            <div class="timeline-lane">
+              <div class="timeline-lane-head">Days 61–90</div>
+              <div id="timeline-90" class="timeline-items"></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card mt-16">
+          <div class="card-header">
+            <h2>Annual-vs-Monthly Savings Hints</h2>
+            <span class="pill pill-emerald" id="annual-hints-total">Est. ~₹0.00/yr</span>
+          </div>
+          <p class="muted-copy">Illustrative estimate assuming ~16% discount (≈2 months free) where merchants offer annual billing.</p>
+          <div id="annual-hints-list" class="hints-grid mt-12"></div>
+        </article>
+
+        <article class="card mt-16">
+          <div class="card-header">
             <h2>Detected Recurring Charges</h2>
             <span class="muted-note">Weekly, biweekly, monthly, quarterly &amp; yearly patterns</span>
           </div>
@@ -210,11 +309,16 @@
 
       <!-- DUPLICATES & ALERTS TAB -->
       <section id="panel-alerts" class="tab-panel is-hidden" role="tabpanel">
-        <div class="kpi-grid kpi-grid-3">
+        <div class="kpi-grid">
           <article class="kpi-card">
             <span class="kpi-label">Duplicate Charges (48h)</span>
             <strong class="kpi-value text-rose" id="alert-kpi-dups">0</strong>
             <span class="kpi-meta" id="alert-kpi-recovery">Potential recovery: —</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Unusual-Spend Anomalies</span>
+            <strong class="kpi-value text-rose" id="alert-kpi-anomalies">0</strong>
+            <span class="kpi-meta">&gt;2.5× category median (≥4 debits)</span>
           </article>
           <article class="kpi-card">
             <span class="kpi-label">Subscription Price Hikes</span>
@@ -227,6 +331,14 @@
             <span class="kpi-meta">Categories at ≥80% of monthly limit</span>
           </article>
         </div>
+
+        <article class="card mt-16">
+          <div class="card-header">
+            <h2>Unusual-Spend Anomaly Alerts</h2>
+            <span class="muted-note">Debits &gt; 2.5× historical category median (min 4 debits)</span>
+          </div>
+          <div id="anomalies-list" class="alert-cards"></div>
+        </article>
 
         <article class="card mt-16">
           <div class="card-header">
@@ -270,7 +382,16 @@
       <section id="panel-transactions" class="tab-panel is-hidden" role="tabpanel">
         <article class="card">
           <div class="filter-bar">
-            <input type="search" id="txn-search" class="text-control" placeholder="Search merchant, narration, reference…">
+            <input type="search" id="txn-search" class="text-control" placeholder="Search merchant, narration, account, reference…">
+            <select id="txn-account" class="select-control" aria-label="Filter by account">
+              <option value="">All Accounts</option>
+            </select>
+            <select id="txn-flag-filter" class="select-control" aria-label="Filter by flags">
+              <option value="">All Flags</option>
+              <option value="personal">Personal Only</option>
+              <option value="reimbursable">Reimbursable</option>
+              <option value="transfer">Self-Transfers</option>
+            </select>
             <select id="txn-category" class="select-control">
               <option value="">All Categories</option>
               {% for cat in categories %}
@@ -301,7 +422,9 @@
                 <tr>
                   <th>Date</th>
                   <th>Merchant &amp; Narration</th>
+                  <th>Account</th>
                   <th>Category Override</th>
+                  <th>Flags</th>
                   <th>Type</th>
                   <th class="text-right">Amount</th>
                   <th class="text-right">Action</th>
@@ -378,9 +501,20 @@
               <h2>Upload Statement (CSV or PDF)</h2>
               <span class="pill pill-muted">PDF: {{ pdf_backend }}</span>
             </div>
-            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV or PDF statement file here or click to browse">
+            <div class="import-options-grid">
+              <div class="field-group">
+                <label class="field-label" for="import-account-label">Account Tag</label>
+                <input id="import-account-label" class="text-control" type="text" list="accounts-datalist" maxlength="60" value="{{ default_account_label }}" placeholder="e.g. Main Checking">
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="pdf-password">PDF Password (Optional, Memory-Only)</label>
+                <input id="pdf-password" class="text-control" type="password" autocomplete="off" spellcheck="false" maxlength="256" placeholder="Only for encrypted PDFs — never saved">
+                <span class="field-hint">Cleared immediately after upload. Never stored in SQLite, logs, or cache.</span>
+              </div>
+            </div>
+            <div id="dropzone" class="dropzone mt-12" tabindex="0" role="button" aria-label="Drop CSV or PDF statement file here or click to browse">
               <p class="dropzone-title">Drag &amp; drop your bank or UPI statement here</p>
-              <p class="dropzone-sub">Supports CSV, TSV, TXT (UTF-8 / BOM / CP1252, comma / semicolon / tab) &amp; text-based PDFs up to 16 MB</p>
+              <p class="dropzone-sub">Supports CSV, TSV, TXT (UTF-8 / BOM / CP1252, comma / semicolon / tab) &amp; password-protected text PDFs up to 16 MB</p>
               <input id="file-input" type="file" accept=".csv,.tsv,.txt,.pdf" class="sr-only">
               <button type="button" id="btn-browse-file" class="btn btn-primary mt-12">Choose Statement File</button>
             </div>
@@ -392,7 +526,7 @@
               <h2>Try with Fictional Demo Data</h2>
             </div>
             <p class="muted-copy">
-              Curious before uploading your real statement? Load 4 months of fictional bank &amp; UPI data for <strong>Alex</strong> — including salary credits, recurring subscriptions, two price hikes, and two double-charge alerts.
+              Curious before uploading your real statement? Load 4 months of multi-account fictional data for <strong>Alex</strong> (<em>Main Checking</em>, <em>Rewards Credit Card</em>, and <em>Savings Vault</em>) — including salary credits, recurring subscriptions, upcoming renewals, two price hikes, two double-charges, an unusual-spend spike, a reimbursable flight, and auto-detected self-transfers.
             </p>
             <button type="button" id="btn-import-demo" class="btn btn-secondary mt-12">Load Fictional Demo Statement</button>
             <div class="privacy-note mt-16">
@@ -400,6 +534,7 @@
               <ul>
                 <li>Zero cloud uploads, zero telemetry, zero external requests.</li>
                 <li>Server listens strictly on loopback (<code>127.0.0.1</code>).</li>
+                <li>Encrypted PDF passwords live in memory only and are wiped right after upload.</li>
                 <li>Re-importing the same file skips duplicates via SHA-256 fingerprints.</li>
               </ul>
             </div>
@@ -450,6 +585,14 @@
       </div>
     </div>
   </div>
+
+  <datalist id="accounts-datalist">
+    <option value="Main Account"></option>
+    <option value="Main Checking"></option>
+    <option value="Rewards Credit Card"></option>
+    <option value="Savings Vault"></option>
+    <option value="Cash Wallet"></option>
+  </datalist>
 
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>

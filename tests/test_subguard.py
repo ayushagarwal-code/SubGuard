@@ -1,12 +1,14 @@
-"""Comprehensive test suite for SubGuard v1.0.0."""
+"""Comprehensive test suite for SubGuard v1.1.0."""
 
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,9 @@ from subguard import __version__
 from subguard.analyzer import (
     build_cashflow_summary,
     build_full_report,
+    build_mom_comparison,
+    build_upcoming_renewals,
+    detect_anomalies,
     detect_duplicates,
     detect_subscriptions,
     export_summary_json,
@@ -35,7 +40,10 @@ from subguard.money import (
 )
 from subguard.parser import (
     PDF_BACKEND,
+    PdfPasswordError,
+    PdfPasswordRequiredError,
     TransactionDraft,
+    generate_demo_bundle,
     generate_demo_csv,
     normalize_merchant,
     parse_csv_bytes,
@@ -95,6 +103,22 @@ def _build_minimal_pdf(lines: list[str]) -> bytes:
         )
     )
     return buf.getvalue()
+
+
+def _encrypt_pdf(raw_pdf: bytes, password: str, use_128bit: bool = True) -> bytes:
+    """Encrypt a minimal PDF using whichever backend (pypdf or PyPDF2) is installed."""
+    if PDF_BACKEND == "pypdf":
+        from pypdf import PdfReader, PdfWriter
+    else:
+        from PyPDF2 import PdfReader, PdfWriter
+    reader = PdfReader(io.BytesIO(raw_pdf))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt(password, use_128bit=use_128bit)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 def _assert_no_floats(obj: object, path: str = "root") -> None:
@@ -378,9 +402,10 @@ class StoreAndAnalyticsTests(unittest.TestCase):
             ]
         )
         rows = list(csv.reader(io.StringIO(exported)))
+        ref_col = rows[0].index("Reference")
         self.assertTrue(rows[1][1].startswith("'="))
         self.assertTrue(rows[1][2].startswith("'+"))
-        self.assertTrue(rows[1][7].startswith("'@"))
+        self.assertTrue(rows[1][ref_col].startswith("'@"))
 
         # Load demo into store and check exact JSON has ZERO floats.
         parsed = parse_csv_bytes(generate_demo_csv("INR").encode("utf-8"))
@@ -634,6 +659,446 @@ class CliSmokeTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0)
         self.assertIn(__version__, proc.stdout)
+        self.assertEqual(__version__, "1.1.0")
+
+
+class EncryptedPdfTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.secret = "S3cr3t!Bank#2026"
+        self.wrong = "Wr0ng!Pass#9999"
+        base_pdf = _build_minimal_pdf(
+            [
+                "Statement of Account - Alex",
+                "01/12/2026 SALARY ACME TECH PAYROLL 78,500.00 CR 90,000.00",
+                "03/12/2026 UPI/123456/NETFLIX/pay@axis 799.00 DR 89,201.00",
+            ]
+        )
+        self.encrypted = _encrypt_pdf(base_pdf, self.secret, use_128bit=True)
+
+    def test_encrypted_pdf_decrypt_correct_wrong_and_missing(self) -> None:
+        # Missing password -> PdfPasswordRequiredError
+        with self.assertRaises(PdfPasswordRequiredError) as missing_ctx:
+            parse_pdf_bytes(self.encrypted, default_currency="INR")
+        self.assertNotIn(self.secret, str(missing_ctx.exception))
+
+        # Wrong password -> PdfPasswordError, never echoed
+        with self.assertRaises(PdfPasswordError) as wrong_ctx:
+            parse_pdf_bytes(self.encrypted, default_currency="INR", pdf_password=self.wrong)
+        self.assertNotIn(self.wrong, str(wrong_ctx.exception))
+        self.assertNotIn(self.secret, str(wrong_ctx.exception))
+
+        # Correct password -> extracts transactions cleanly
+        res = parse_pdf_bytes(self.encrypted, default_currency="INR", pdf_password=self.secret)
+        self.assertEqual(len(res.transactions), 2)
+        self.assertEqual(res.transactions[0].direction, "credit")
+        self.assertEqual(res.transactions[1].merchant, "Netflix")
+        self.assertEqual(res.transactions[1].amount_minor, 79900)
+        for warning in res.warnings:
+            self.assertNotIn(self.secret, warning)
+
+    def test_encrypted_pdf_length_limit_and_unsupported_algorithm(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_pdf_bytes(self.encrypted, pdf_password="x" * 300)
+
+        with mock.patch("subguard.parser._PdfReader") as mock_reader_cls:
+            fake_reader = mock.MagicMock()
+            fake_reader.is_encrypted = True
+            fake_reader.decrypt.side_effect = NotImplementedError(
+                f"only algorithm code 5 supported for {self.secret}"
+            )
+            mock_reader_cls.return_value = fake_reader
+            with self.assertRaises(ValueError) as ctx:
+                parse_pdf_bytes(b"%PDF-1.4 fake", pdf_password=self.secret)
+            self.assertIn("unsupported encryption", str(ctx.exception).lower())
+            self.assertNotIn(self.secret, str(ctx.exception))
+
+    def test_web_encrypted_pdf_memory_only_and_never_persisted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = create_app(data_dir=tmpdir, port=5064)
+            client = app.test_client()
+            html = client.get("/", headers={"Host": "127.0.0.1:5064"}).get_data(as_text=True)
+            self.assertIn('id="pdf-password"', html)
+            self.assertIn('type="password"', html)
+            self.assertIn('autocomplete="off"', html)
+            token = re.search(r'<meta name="csrf-token" content="([^"]+)"', html).group(1)
+            hdrs = {"Host": "127.0.0.1:5064", "X-CSRF-Token": token}
+
+            # Missing password
+            r_missing = client.post(
+                "/api/import",
+                headers=hdrs,
+                data={"file": (io.BytesIO(self.encrypted), "locked.pdf"), "currency": "INR"},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(r_missing.status_code, 400)
+            self.assertTrue(r_missing.get_json()["needs_password"])
+
+            # Wrong password never echoed
+            r_wrong = client.post(
+                "/api/import",
+                headers=hdrs,
+                data={
+                    "file": (io.BytesIO(self.encrypted), "locked.pdf"),
+                    "currency": "INR",
+                    "pdf_password": self.wrong,
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(r_wrong.status_code, 400)
+            self.assertTrue(r_wrong.get_json()["needs_password"])
+            self.assertNotIn(self.wrong, r_wrong.get_data(as_text=True))
+
+            # Correct password unlocks and never stores password in SQLite
+            r_ok = client.post(
+                "/api/import",
+                headers=hdrs,
+                data={
+                    "file": (io.BytesIO(self.encrypted), "locked.pdf"),
+                    "currency": "INR",
+                    "account_label": "HDFC Checking",
+                    "pdf_password": self.secret,
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.get_json()["import"]["inserted_rows"], 2)
+            self.assertNotIn(self.secret, r_ok.get_data(as_text=True))
+
+            db_bytes = (Path(tmpdir) / "subguard.sqlite3").read_bytes()
+            self.assertNotIn(self.secret.encode("utf-8"), db_bytes)
+            self.assertNotIn(self.wrong.encode("utf-8"), db_bytes)
+
+    def test_cli_encrypted_pdf_flag_and_getpass_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pdf_path = Path(tmpdir) / "secure.pdf"
+            pdf_path.write_bytes(self.encrypted)
+
+            # Wrong --pdf-password returns 1 and never echoes password
+            err_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", err_buf):
+                rc = cli_main(["import", str(pdf_path), "--pdf-password", self.wrong, "--data-dir", tmpdir])
+            self.assertEqual(rc, 1)
+            self.assertNotIn(self.wrong, err_buf.getvalue())
+
+            # Interactive prompt via getpass
+            with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch(
+                "subguard.cli.getpass.getpass", return_value=self.secret
+            ):
+                rc_ok = cli_main(["import", str(pdf_path), "--account", "Salary Bank", "--data-dir", tmpdir])
+            self.assertEqual(rc_ok, 0)
+            db_bytes = (Path(tmpdir) / "subguard.sqlite3").read_bytes()
+            self.assertNotIn(self.secret.encode("utf-8"), db_bytes)
+
+
+class RenewalsAndInsightsTests(unittest.TestCase):
+    def test_upcoming_renewals_30_60_90_month_clamping_and_annual_hints(self) -> None:
+        txns = [
+            # Monthly on 31st -> clamps to Feb 28 and Mar 31 cleanly
+            {"id": 1, "txn_date": "2026-10-31", "merchant": "StreamX", "amount_minor": 100000, "direction": "debit", "category": "Subscriptions"},
+            {"id": 2, "txn_date": "2026-11-30", "merchant": "StreamX", "amount_minor": 100000, "direction": "debit", "category": "Subscriptions"},
+            {"id": 3, "txn_date": "2026-12-31", "merchant": "StreamX", "amount_minor": 100000, "direction": "debit", "category": "Subscriptions"},
+            # Weekly -> hits multiple times in 30/60/90
+            {"id": 4, "txn_date": "2026-12-10", "merchant": "MealBox", "amount_minor": 50000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 5, "txn_date": "2026-12-17", "merchant": "MealBox", "amount_minor": 50000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 6, "txn_date": "2026-12-24", "merchant": "MealBox", "amount_minor": 50000, "direction": "debit", "category": "Food & Dining"},
+            # Cancelled -> excluded
+            {"id": 7, "txn_date": "2026-11-05", "merchant": "OldApp", "amount_minor": 49900, "direction": "debit", "category": "Subscriptions"},
+            {"id": 8, "txn_date": "2026-12-05", "merchant": "OldApp", "amount_minor": 49900, "direction": "debit", "category": "Subscriptions"},
+            # Stale (>400d old monthly) -> skipped
+            {"id": 9, "txn_date": "2024-01-01", "merchant": "AncientSub", "amount_minor": 29900, "direction": "debit", "category": "Subscriptions"},
+            {"id": 10, "txn_date": "2024-02-01", "merchant": "AncientSub", "amount_minor": 29900, "direction": "debit", "category": "Subscriptions"},
+        ]
+        subs = detect_subscriptions(txns, states={"oldapp": {"status": "cancelled"}}, currency="INR")
+        ren = build_upcoming_renewals(subs, currency="INR", as_of="2027-01-01", payday_days=14)
+        _assert_no_floats(ren)
+
+        self.assertEqual(ren["count_90d"], len(ren["window_30"]) + len(ren["window_60"]) + len(ren["window_90"]))
+        self.assertEqual(ren["count_60d"], len(ren["window_30"]) + len(ren["window_60"]))
+        merchants = {e["merchant"] for e in ren["events"]}
+        self.assertIn("StreamX", merchants)
+        self.assertIn("MealBox", merchants)
+        self.assertNotIn("OldApp", merchants)
+        self.assertNotIn("AncientSub", merchants)
+
+        streamx_dates = [e["due_date"] for e in ren["events"] if e["merchant"] == "StreamX"]
+        self.assertEqual(streamx_dates, ["2027-01-31", "2027-02-28", "2027-03-31"])
+        # MealBox next due 2027-01-07 (6d) and 2027-01-14 (13d) -> both due soon!
+        self.assertEqual(ren["count_14d"], 2)
+        self.assertEqual(ren["total_14d_minor"], 100000)
+
+        # Annual savings hint: StreamX annual = 12,000.00 -> 16% = 1,920.00
+        streamx_hint = next(h for h in ren["annual_hints"] if h["merchant"] == "StreamX")
+        self.assertEqual(streamx_hint["est_savings_minor"], 192000)
+
+    def test_mom_comparison_year_boundary_and_statuses(self) -> None:
+        txns = [
+            {"id": 1, "txn_date": "2025-12-05", "merchant": "A", "amount_minor": 10000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 2, "txn_date": "2025-12-10", "merchant": "B", "amount_minor": 5000, "direction": "debit", "category": "Entertainment"},
+            {"id": 3, "txn_date": "2025-12-12", "merchant": "C", "amount_minor": 8000, "direction": "debit", "category": "Health"},
+            {"id": 4, "txn_date": "2026-01-05", "merchant": "A", "amount_minor": 15000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 5, "txn_date": "2026-01-08", "merchant": "C", "amount_minor": 4000, "direction": "debit", "category": "Health"},
+            {"id": 6, "txn_date": "2026-01-11", "merchant": "D", "amount_minor": 6000, "direction": "debit", "category": "Shopping"},
+        ]
+        mom = build_mom_comparison(txns, currency="USD", active_month="2026-01")
+        _assert_no_floats(mom)
+        self.assertTrue(mom["has_comparison"])
+        self.assertEqual(mom["previous_month"], "2025-12")
+        by_cat = {r["category"]: r for r in mom["categories"]}
+        self.assertEqual(by_cat["Food & Dining"]["status"], "up")
+        self.assertEqual(by_cat["Food & Dining"]["delta_pct"], "50.0")
+        self.assertEqual(by_cat["Health"]["status"], "down")
+        self.assertEqual(by_cat["Health"]["delta_pct"], "-50.0")
+        self.assertEqual(by_cat["Entertainment"]["status"], "stopped")
+        self.assertEqual(by_cat["Shopping"]["status"], "new")
+        self.assertEqual(mom["total_delta_minor"], 2000)
+
+    def test_anomaly_threshold_boundary_and_min_samples(self) -> None:
+        txns = [
+            # Only 3 debits -> must NOT flag even huge outlier
+            {"id": 1, "txn_date": "2026-12-01", "merchant": "X", "amount_minor": 10000, "direction": "debit", "category": "Health"},
+            {"id": 2, "txn_date": "2026-12-02", "merchant": "X", "amount_minor": 10000, "direction": "debit", "category": "Health"},
+            {"id": 3, "txn_date": "2026-12-03", "merchant": "X", "amount_minor": 90000, "direction": "debit", "category": "Health"},
+            # 5 debits with median 100.00 -> 250.00 (exactly 2.5x) must NOT flag; 251.00 (>2.5x) MUST flag
+            {"id": 4, "txn_date": "2026-12-01", "merchant": "Cafe", "amount_minor": 10000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 5, "txn_date": "2026-12-02", "merchant": "Cafe", "amount_minor": 10000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 6, "txn_date": "2026-12-03", "merchant": "Cafe", "amount_minor": 10000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 7, "txn_date": "2026-12-04", "merchant": "Exact", "amount_minor": 25000, "direction": "debit", "category": "Food & Dining"},
+            {"id": 8, "txn_date": "2026-12-05", "merchant": "Spike", "amount_minor": 25100, "direction": "debit", "category": "Food & Dining"},
+        ]
+        res = detect_anomalies(txns, currency="USD")
+        _assert_no_floats(res)
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(res["alerts"][0]["merchant"], "Spike")
+        self.assertIn("2.5×", res["alerts"][0]["explanation"])
+
+
+class MultiAccountMigrationAndTransfersTests(unittest.TestCase):
+    def test_v1_0_0_sqlite_migration_preserves_data_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "subguard.sqlite3"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE imports (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        filename TEXT NOT NULL, file_type TEXT NOT NULL, currency TEXT NOT NULL,
+                        total_rows INTEGER NOT NULL, inserted_rows INTEGER NOT NULL,
+                        duplicate_rows INTEGER NOT NULL, skipped_rows INTEGER NOT NULL,
+                        imported_at TEXT NOT NULL
+                    );
+                    CREATE TABLE transactions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        fingerprint TEXT NOT NULL UNIQUE,
+                        import_id INTEGER REFERENCES imports(id) ON DELETE SET NULL,
+                        txn_date TEXT NOT NULL, description TEXT NOT NULL, merchant TEXT NOT NULL,
+                        amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),
+                        direction TEXT NOT NULL CHECK(direction IN ('debit', 'credit')),
+                        currency TEXT NOT NULL, category TEXT NOT NULL,
+                        category_locked INTEGER NOT NULL DEFAULT 0,
+                        reference TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                from subguard.store import compute_fingerprint
+
+                fp = compute_fingerprint("2026-12-01", 64900, "debit", "netflix", 0)
+                conn.execute(
+                    "INSERT INTO transactions (fingerprint, txn_date, description, merchant, "
+                    "amount_minor, direction, currency, category, category_locked, reference, created_at) "
+                    "VALUES (?, '2026-12-01', 'NETFLIX', 'Netflix', 64900, 'debit', 'INR', 'Subscriptions', 0, '', '2026-12-01T00:00:00+00:00')",
+                    (fp,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            store = SubGuardStore(data_dir=tmpdir)
+            txns = store.list_transactions()
+            self.assertEqual(len(txns), 1)
+            self.assertEqual(txns[0]["account_label"], "Main Account")
+            self.assertFalse(txns[0]["is_reimbursable"])
+            self.assertFalse(txns[0]["is_transfer"])
+
+            # Re-importing identical v1.0.0 row into Main Account deduplicates cleanly
+            reimp = store.import_drafts(
+                [TransactionDraft("2026-12-01", "NETFLIX", "Netflix", 64900, "debit", "INR")],
+                "old.csv",
+            )
+            self.assertEqual(reimp["inserted_rows"], 0)
+            self.assertEqual(reimp["duplicate_rows"], 1)
+
+    def test_self_transfers_reimbursables_and_refund_not_confused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SubGuardStore(data_dir=tmpdir)
+            # Cross-account pair within 1 day -> auto-flagged as internal self-transfer
+            store.import_drafts(
+                [
+                    TransactionDraft("2026-12-01", "PAYROLL", "Acme Payroll", 5000000, "credit", "INR"),
+                    TransactionDraft("2026-12-04", "MOVE TO VAULT", "Vault", 1000000, "debit", "INR"),
+                    # Same-account refund (NOT a self-transfer!)
+                    TransactionDraft("2026-12-06", "AMAZON ORDER", "Amazon", 89900, "debit", "INR"),
+                    TransactionDraft("2026-12-07", "AMAZON REFUND", "Amazon Refund", 89900, "credit", "INR"),
+                    # Reimbursable expense
+                    TransactionDraft("2026-12-08", "CLIENT HOTEL", "City Hotel", 400000, "debit", "INR", is_reimbursable=True),
+                    # Single-account keyword transfer
+                    TransactionDraft("2026-12-09", "SELF TRANSFER TO FD", "FD Sweep", 500000, "debit", "INR"),
+                ],
+                "checking.csv",
+                account_label="Main Checking",
+            )
+            res2 = store.import_drafts(
+                [
+                    TransactionDraft("2026-12-05", "FROM CHECKING", "Main Checking", 1000000, "credit", "INR"),
+                ],
+                "vault.csv",
+                account_label="Savings Vault",
+            )
+            self.assertGreaterEqual(res2["auto_transfers_flagged"], 1)
+
+            # Default summary excludes transfers (3 rows: 2 paired + 1 keyword) and reimbursable (1 row)
+            summary_excl = build_cashflow_summary(store.list_transactions(), currency="INR", include_reimbursable=False)
+            self.assertEqual(summary_excl["excluded_transfers_count"], 3)
+            self.assertEqual(summary_excl["excluded_reimbursable_count"], 1)
+            self.assertEqual(summary_excl["total_income_minor"], 5000000 + 89900)
+            self.assertEqual(summary_excl["total_spend_minor"], 89900)
+
+            # Including reimbursable adds 4000.00 to personal spend
+            summary_incl = build_cashflow_summary(store.list_transactions(), currency="INR", include_reimbursable=True)
+            self.assertEqual(summary_incl["total_spend_minor"], 89900 + 400000)
+
+            # Unlock/override manual transfer=False sticks across refresh
+            kw_row = next(t for t in store.list_transactions() if "FD Sweep" in str(t["merchant"]))
+            updated = store.update_transaction(int(kw_row["id"]), is_transfer=False)
+            self.assertFalse(updated["is_transfer"])
+            self.assertTrue(updated["transfer_locked"])
+            store.refresh_auto_transfers()
+            reloaded = next(t for t in store.list_transactions() if int(t["id"]) == int(kw_row["id"]))
+            self.assertFalse(reloaded["is_transfer"])
+
+            # Non-default account fingerprint isolation
+            store.import_drafts(
+                [TransactionDraft("2026-12-10", "COFFEE", "Coffee", 25000, "debit", "INR")],
+                "a.csv",
+                account_label="Main Checking",
+            )
+            iso = store.import_drafts(
+                [TransactionDraft("2026-12-10", "COFFEE", "Coffee", 25000, "debit", "INR")],
+                "b.csv",
+                account_label="Rewards Credit Card",
+            )
+            self.assertEqual(iso["inserted_rows"], 1)
+
+            # Export CSV includes Account, Reimbursable, Transfer & sanitizes formulas
+            store.update_transaction(int(kw_row["id"]), account_label="=CMD|' /C calc'!A0")
+            exported = export_transactions_csv(store.list_transactions())
+            rows = list(csv.reader(io.StringIO(exported)))
+            self.assertIn("Account", rows[0])
+            self.assertIn("Reimbursable", rows[0])
+            self.assertIn("Transfer", rows[0])
+            self.assertTrue(any(r[7].startswith("'=") for r in rows[1:]))
+
+    def test_demo_bundle_all_currencies_and_full_report_no_floats(self) -> None:
+        for curr in ("INR", "USD", "EUR", "GBP"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                store = SubGuardStore(data_dir=tmpdir)
+                bundle = generate_demo_bundle(curr)
+                for fname, drafts in bundle:
+                    store.import_drafts(drafts, fname, "demo", curr, account_label=drafts[0].account_label)
+                report = build_full_report(store, currency=curr, as_of="2026-12-27")
+                _assert_no_floats(json.loads(export_summary_json(report)))
+                self.assertEqual(report["summary"]["category_share_sum_pct"], "100.0")
+                self.assertGreaterEqual(report["summary"]["excluded_transfers_count"], 6)
+                self.assertEqual(report["summary"]["excluded_reimbursable_count"], 1)
+                self.assertGreaterEqual(report["anomalies"]["count"], 1, curr)
+                self.assertGreaterEqual(report["renewals"]["count_30d"], 5, curr)
+                self.assertGreaterEqual(report["renewals"]["count_14d"], 3, curr)
+                self.assertTrue(report["summary"]["mom"]["has_comparison"], curr)
+                self.assertIn("share_pct", report["summary"]["top_merchants"][0])
+
+    def test_cli_v11_commands_and_cp1252(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertEqual(cli_main(["demo", "--currency", "INR", "--data-dir", tmpdir]), 0)
+            store = SubGuardStore(data_dir=tmpdir)
+            first_id = int(store.list_transactions(limit=1)[0]["id"])
+            raw = io.BytesIO()
+            cp1252_out = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+            with mock.patch.object(sys, "stdout", cp1252_out):
+                self.assertEqual(cli_main(["summary", "--data-dir", tmpdir]), 0)
+                self.assertEqual(cli_main(["subscriptions", "--data-dir", tmpdir]), 0)
+                self.assertEqual(cli_main(["renewals", "--as-of", "2026-12-27", "--data-dir", tmpdir]), 0)
+                self.assertEqual(cli_main(["anomalies", "--data-dir", tmpdir]), 0)
+                self.assertEqual(
+                    cli_main(
+                        [
+                            "tag",
+                            str(first_id),
+                            "--account",
+                            "Travel Card",
+                            "--reimbursable",
+                            "on",
+                            "--data-dir",
+                            tmpdir,
+                        ]
+                    ),
+                    0,
+                )
+            cp1252_out.flush()
+            decoded = raw.getvalue().decode("cp1252")
+            self.assertIn("Upcoming Renewals", decoded)
+            self.assertIn("Unusual-Spend Anomaly Alerts", decoded)
+            self.assertIn("Month-over-Month", decoded)
+            self.assertIn("Travel Card", decoded)
+
+    def test_web_api_multi_account_flags_and_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = create_app(data_dir=tmpdir, port=5064)
+            client = app.test_client()
+            html = client.get("/", headers={"Host": "127.0.0.1:5064"}).get_data(as_text=True)
+            token = re.search(r'<meta name="csrf-token" content="([^"]+)"', html).group(1)
+            hdrs = {"Host": "127.0.0.1:5064", "X-CSRF-Token": token}
+
+            self.assertEqual(client.post("/api/demo", headers=hdrs, json={"currency": "INR"}).status_code, 200)
+            accts = client.get("/api/accounts", headers={"Host": "127.0.0.1:5064"}).get_json()
+            self.assertEqual(
+                accts["accounts"],
+                ["Main Checking", "Rewards Credit Card", "Savings Vault"],
+            )
+
+            dash_excl = client.get("/api/dashboard", headers={"Host": "127.0.0.1:5064"}).get_json()
+            dash_incl = client.get(
+                "/api/dashboard?include_reimbursable=1", headers={"Host": "127.0.0.1:5064"}
+            ).get_json()
+            self.assertEqual(
+                dash_incl["summary"]["total_spend_minor"] - dash_excl["summary"]["total_spend_minor"],
+                845000,
+            )
+
+            dash_card = client.get(
+                "/api/dashboard?account=Rewards+Credit+Card", headers={"Host": "127.0.0.1:5064"}
+            ).get_json()
+            self.assertEqual(dash_card["summary"]["active_account"], "Rewards Credit Card")
+
+            trfs = client.get(
+                "/api/transactions?transfer=1", headers={"Host": "127.0.0.1:5064"}
+            ).get_json()
+            self.assertEqual(trfs["count"], 6)
+
+            # PATCH account_label + is_reimbursable + is_transfer independently (no category required)
+            target_id = int(trfs["transactions"][0]["id"])
+            patched = client.patch(
+                f"/api/transactions/{target_id}",
+                headers=hdrs,
+                json={"account_label": "Joint Account", "is_reimbursable": True, "is_transfer": False},
+            ).get_json()
+            self.assertTrue(patched["ok"])
+            self.assertEqual(patched["transaction"]["account_label"], "Joint Account")
+            self.assertTrue(patched["transaction"]["is_reimbursable"])
+            self.assertFalse(patched["transaction"]["is_transfer"])
+
+            # Empty PATCH rejected cleanly
+            bad_patch = client.patch(f"/api/transactions/{target_id}", headers=hdrs, json={})
+            self.assertEqual(bad_patch.status_code, 400)
 
 
 if __name__ == "__main__":

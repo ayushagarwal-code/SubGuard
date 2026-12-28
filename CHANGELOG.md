@@ -4,6 +4,20 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-27
+
+### Added
+- **Password-Protected PDF Support (Memory-Only):** Optional `type="password"` (`autocomplete="off"`) unlock field in the Import UI (cleared immediately after upload) and `--pdf-password` / interactive `getpass` prompt in the CLI. Compatible with both `pypdf>=4.0` and `PyPDF2 3.0.1`; handles wrong passwords and unsupported encryption with friendly plain-English messages and never stores, logs, or echoes passwords.
+- **Upcoming Renewals Timeline (30/60/90 Days) & Annual Savings Hints:** Calendar-accurate renewal projection across active recurring charges with a `≤14d` next-payday highlight, exact `Decimal` cash totals (14d / 30d / 60d / 90d), 3-lane timeline view, Overview preview card, annual-vs-monthly billing estimate hints (~16% / ≈2 months free), and `subguard renewals` CLI command.
+- **Month-over-Month Comparison, Top Merchants Share % & Unusual-Spend Anomaly Alerts:** Active vs previous calendar month category deltas (`delta_amount`, `delta_pct`, `↑`/`↓`/`NEW`/`STOP`), Top Merchants Leaderboard with exact `Decimal` spend share `%` and slim bars, anomaly detector flagging debits `> 2.5×` category median when the category has `≥4` historical debits (with plain-English explanations), and `subguard anomalies` CLI command.
+- **Multi-Account Tags, Reimbursable Flag & Internal Self-Transfer Detection:** Safe idempotent SQLite migration adding `account_label` (default `Main Account`), `is_reimbursable`, `is_transfer`, and `transfer_locked` columns on `transactions`. Auto-detects cross-account exact-amount debit/credit pairs within 2 days and explicit self-transfer narration keywords, excluding self-transfers from personal Income/Spend and reimbursables from personal net burn (with UI toggle + `--include-reimbursable`). Inline UI controls and `subguard tag` CLI command allow editing tags/flags per transaction.
+- **Enriched Multi-Account Demo Dataset:** `generate_demo_bundle()` loads *Main Checking*, *Rewards Credit Card*, and *Savings Vault* statements demonstrating self-transfers, a reimbursable client flight, and an unusual-spend spike alongside subscriptions, price hikes, and double-charges.
+
+### Security
+- Memory-only secret handling (`_scrub_secret`, immediate DOM/local reference clearing, `MAX_PDF_PASSWORD_LENGTH = 256`, no session/SQLite/log persistence).
+- Extended CSP/XSS/CSRF/Host-allowlist protections to all v1.1.0 endpoints and CSV exports (now including `Account`, `Reimbursable`, `Transfer` columns).
+- Hardened Windows path normalization via `os.path.realpath()` for 8.3 short paths.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added
