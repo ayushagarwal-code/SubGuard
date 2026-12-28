@@ -1,9 +1,9 @@
 # SubGuard
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ayush28327/SubGuard/ci.yml?branch=main&label=CI)](https://github.com/ayush28327/SubGuard/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ayush28327/SubGuard?label=Release)](https://github.com/ayush28327/SubGuard/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/ayushagarwal-code/SubGuard/ci.yml?branch=main&label=CI)](https://github.com/ayushagarwal-code/SubGuard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ayushagarwal-code/SubGuard?label=Release)](https://github.com/ayushagarwal-code/SubGuard/releases)
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![License](https://img.shields.io/github/license/ayush28327/SubGuard)](LICENSE)
+[![License](https://img.shields.io/github/license/ayushagarwal-code/SubGuard)](LICENSE)
 [![Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-10b981)](#security--privacy)
 
 **100% offline bank & UPI statement expense tracker, duplicate-charge detector, and forgotten-subscription auditor.**
@@ -30,7 +30,7 @@ Drop in your bank CSV or text-based PDF statement and SubGuard runs completely o
 
 ### Option A — Windows Standalone Executable (No Python Required)
 
-1. Download `SubGuard-windows.exe` (and optional `SubGuard-windows.exe.sha256`) from [GitHub Releases](https://github.com/ayush28327/SubGuard/releases).
+1. Download `SubGuard-windows.exe` (and optional `SubGuard-windows.exe.sha256`) from [GitHub Releases](https://github.com/ayushagarwal-code/SubGuard/releases).
 2. Double-click `SubGuard-windows.exe`.
 3. SubGuard starts locally at `http://127.0.0.1:5064` and opens in your default browser.
 
@@ -39,7 +39,7 @@ Drop in your bank CSV or text-based PDF statement and SubGuard runs completely o
 Requires **Python 3.10+**.
 
 ```bash
-git clone https://github.com/ayush28327/SubGuard.git
+git clone https://github.com/ayushagarwal-code/SubGuard.git
 cd SubGuard
 pip install -e .
 subguard web
@@ -106,4 +106,4 @@ python -B -W error::ResourceWarning -m unittest discover -s tests -v
 
 ## License
 
-MIT — Copyright (c) 2026 ayush28327. See [LICENSE](LICENSE).
+MIT — Copyright (c) 2026 ayushagarwal-code. See [LICENSE](LICENSE).
