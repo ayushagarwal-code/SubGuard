@@ -30,11 +30,8 @@ jobs:
 
       - name: Set up Android SDK 34
         uses: android-actions/setup-android@v3
-
-      - name: Install Android API 34 & Build-Tools 34.0.0
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        with:
+          packages: "platforms;android-34 build-tools;34.0.0 platform-tools"
 
       - name: Set up Python for manifest/Gradle patching & icons
         uses: actions/setup-python@v5
