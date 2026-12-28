@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; connect-src 'self'">
+  <meta name="theme-color" content="#fafaf8" id="meta-theme-color">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="SubGuard">
+  <title>SubGuard — Offline Expense &amp; Subscription Tracker</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <script src="./theme.js"></script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
+        <rect width="36" height="36" rx="10" class="mark-bg"/>
+        <path d="M18 6.5 L27.5 10.5 V18.1 C27.5 24.1 23.3 28.1 18 30 C12.7 28.1 8.5 24.1 8.5 18.1 V10.5 Z" class="mark-shield" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M13 15 H23" class="mark-line-a" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M13 18.7 H19" class="mark-line-b" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M13.5 22.8 L16.3 25.3 L22.5 19.3" class="mark-check" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="brand-copy">
+        <div class="brand-title-row">
+          <h1 class="brand-title">SubGuard</h1>
+          <span class="pill pill-emerald"><span class="status-dot dot-emerald" aria-hidden="true"></span>Offline</span>
+        </div>
+        <p class="brand-sub">Exact BigInt local ledger · v1.2.0</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <label class="sr-only" for="currency-select">Display currency</label>
+      <select id="currency-select" class="select-control select-top" aria-label="Display currency">
+        <option value="INR">₹ INR</option>
+        <option value="USD">$ USD</option>
+        <option value="EUR">€ EUR</option>
+        <option value="GBP">£ GBP</option>
+      </select>
+      <button type="button" id="btn-theme-toggle" class="icon-btn" aria-label="Switch to dark theme" aria-pressed="false">
+        <svg class="icon-theme icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7Z"/>
+        </svg>
+        <svg class="icon-theme icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="3.5"/>
+          <path d="M10 2.5v1.6M10 15.9v1.6M2.5 10h1.6M15.9 10h1.6M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- TAB 1: OVERVIEW -->
+    <section id="panel-overview" class="tab-panel" role="tabpanel" aria-label="Overview">
+      <div class="filter-row">
+        <label class="sr-only" for="overview-month">Filter month</label>
+        <select id="overview-month" class="select-control" aria-label="Filter month">
+          <option value="">All Months</option>
+        </select>
+        <label class="sr-only" for="overview-account">Filter account</label>
+        <select id="overview-account" class="select-control" aria-label="Filter account">
+          <option value="">All Accounts</option>
+        </select>
+        <label class="toggle-chip" for="toggle-reimbursable">
+          <input type="checkbox" id="toggle-reimbursable">
+          <span>Include Reimbursable Expenses</span>
+        </label>
+      </div>
+
+      <div id="empty-state" class="card empty-card is-hidden">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="3"/>
+            <path d="M8 9h8M8 13h5M8 17h3"/>
+          </svg>
+        </div>
+        <h2>Your offline ledger is empty</h2>
+        <p>Import a bank or UPI CSV statement on your device, or load Alex's fictional multi-account demo bundle to explore renewals, hikes, anomalies, and double-charges.</p>
+        <div class="stack-actions">
+          <button type="button" id="btn-empty-demo" class="btn btn-primary btn-block">Load Demo Data</button>
+          <button type="button" id="btn-empty-import" class="btn btn-secondary btn-block">Import CSV Statement</button>
+        </div>
+      </div>
+
+      <div id="overview-kpi-grid" class="kpi-grid">
+        <article class="kpi-cell kpi-accent-crimson">
+          <div class="kpi-head">
+            <span class="kpi-label">Total Spend</span>
+            <svg class="icon-xs icon-crimson" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 14L14 5m0 0H7.5M14 5v6.5"/>
+            </svg>
+          </div>
+          <strong class="kpi-value text-crimson mono-num" id="kpi-spend">—</strong>
+          <span class="kpi-meta" id="kpi-spend-meta">0 debits</span>
+        </article>
+        <article class="kpi-cell kpi-accent-emerald">
+          <div class="kpi-head">
+            <span class="kpi-label">Total Income</span>
+            <svg class="icon-xs icon-emerald" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 6L6 15m0 0h6.5M6 15V8.5"/>
+            </svg>
+          </div>
+          <strong class="kpi-value text-emerald mono-num" id="kpi-income">—</strong>
+          <span class="kpi-meta" id="kpi-income-meta">0 credits</span>
+        </article>
+        <article class="kpi-cell kpi-accent-indigo">
+          <div class="kpi-head">
+            <span class="kpi-label">Net Savings</span>
+            <svg class="icon-xs icon-indigo" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 13.5l4-4 3 3 6-6m0 0h-3.5M16.5 6.5V10"/>
+            </svg>
+          </div>
+          <strong class="kpi-value text-emerald mono-num" id="kpi-net">—</strong>
+          <span class="kpi-meta" id="kpi-net-meta">Savings rate: —</span>
+        </article>
+        <article class="kpi-cell kpi-accent-amber">
+          <div class="kpi-head">
+            <span class="kpi-label">Monthly Subs</span>
+            <svg class="icon-xs icon-amber" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 9.5A5.5 5.5 0 0 1 14 5.7l1.5 1.5M15.5 10.5A5.5 5.5 0 0 1 6 14.3l-1.5-1.5"/>
+              <path d="M15.5 4.2v3h-3M4.5 15.8v-3h3"/>
+            </svg>
+          </div>
+          <strong class="kpi-value text-amber mono-num" id="kpi-subs">—</strong>
+          <span class="kpi-meta" id="kpi-subs-meta">0 active · 0 hikes</span>
+        </article>
+      </div>
+
+      <div id="exclusion-strip" class="strip strip-info is-hidden">
+        <div class="strip-body">
+          <svg class="icon-sm icon-teal" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5"/>
+            <path d="M10 9v4.5M10 6.5h.01"/>
+          </svg>
+          <span id="exclusion-text"></span>
+        </div>
+      </div>
+
+      <div id="alert-strip" class="strip strip-alert is-hidden">
+        <div class="strip-body">
+          <svg class="icon-sm icon-amber" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3.2L17.2 16H2.8L10 3.2Z"/>
+            <path d="M10 8v3.7M10 14h.01"/>
+          </svg>
+          <span id="alert-text"></span>
+        </div>
+        <button type="button" id="btn-jump-alerts" class="btn btn-amber btn-compact btn-block">Review Alerts &amp; Txns</button>
+      </div>
+
+      <div id="overview-content" class="gap-md">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Monthly Cashflow</h2>
+              <p class="card-sub">Personal income vs debit spend</p>
+            </div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch swatch-income"></span>In</span>
+              <span class="legend-item"><span class="legend-swatch swatch-spend"></span>Out</span>
+            </div>
+          </div>
+          <svg id="cashflow-chart" class="cashflow-svg" viewBox="0 0 340 160" role="img" aria-label="Monthly income and spending bar chart"></svg>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Category Breakdown</h2>
+              <p class="card-sub">Exact largest-remainder shares</p>
+            </div>
+            <span class="pill pill-muted mono-num" id="category-sum-pill">100.0%</span>
+          </div>
+          <div id="category-list" class="progress-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Month-over-Month</h2>
+              <p class="card-sub">Category delta vs prior month</p>
+            </div>
+            <span class="pill pill-indigo mono-num" id="mom-period-pill">—</span>
+          </div>
+          <div id="mom-summary" class="mom-summary is-hidden"></div>
+          <div id="mom-list" class="ledger-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Top Merchants</h2>
+              <p class="card-sub">Ranked by personal debit spend</p>
+            </div>
+            <span class="pill pill-teal">Top 10</span>
+          </div>
+          <div id="top-merchants-list"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB 2: RENEWALS -->
+    <section id="panel-renewals" class="tab-panel is-hidden" role="tabpanel" aria-label="Renewals">
+      <div class="kpi-grid">
+        <article class="kpi-cell kpi-accent-amber kpi-cell-tint-amber">
+          <span class="kpi-label">Due ≤14d</span>
+          <strong class="kpi-value text-amber mono-num" id="ren-14d">—</strong>
+          <span class="kpi-meta" id="ren-14d-meta">0 charges</span>
+        </article>
+        <article class="kpi-cell kpi-accent-teal">
+          <span class="kpi-label">Next 30d</span>
+          <strong class="kpi-value mono-num" id="ren-30d">—</strong>
+          <span class="kpi-meta" id="ren-30d-meta">0 charges</span>
+        </article>
+        <article class="kpi-cell kpi-accent-indigo">
+          <span class="kpi-label">Next 60d</span>
+          <strong class="kpi-value mono-num" id="ren-60d">—</strong>
+          <span class="kpi-meta" id="ren-60d-meta">0 cumulative</span>
+        </article>
+        <article class="kpi-cell kpi-accent-crimson">
+          <span class="kpi-label">Next 90d</span>
+          <strong class="kpi-value text-indigo mono-num" id="ren-90d">—</strong>
+          <span class="kpi-meta" id="ren-90d-meta">0 cumulative</span>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">30 / 60 / 90-Day Timeline</h2>
+            <p class="card-sub">Calendar-accurate upcoming charges</p>
+          </div>
+          <span class="pill pill-muted mono-num" id="ren-asof-pill">—</span>
+        </div>
+        <div id="timeline-container"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Annual-Plan Hints</h2>
+            <p class="card-sub">Est. ~16% savings (≈2 months free)</p>
+          </div>
+          <span class="pill pill-emerald mono-num" id="annual-hints-total">—</span>
+        </div>
+        <div id="annual-hints-list" class="ledger-list"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Active Subscriptions</h2>
+            <p class="card-sub">Price-hike audit &amp; status controls</p>
+          </div>
+          <span class="pill pill-indigo mono-num" id="subs-burn-pill">—</span>
+        </div>
+        <div id="subs-list" class="gap-md"></div>
+      </article>
+    </section>
+
+    <!-- TAB 3: ALERTS & TXNS -->
+    <section id="panel-alerts" class="tab-panel is-hidden" role="tabpanel" aria-label="Alerts and Transactions">
+      <div class="kpi-grid">
+        <article class="kpi-cell kpi-accent-crimson">
+          <span class="kpi-label">Double-Charges</span>
+          <strong class="kpi-value text-crimson mono-num" id="al-dup-count">0</strong>
+          <span class="kpi-meta" id="al-dup-recovery">Within 48 hours</span>
+        </article>
+        <article class="kpi-cell kpi-accent-amber">
+          <span class="kpi-label">Anomalies (&gt;2.5×)</span>
+          <strong class="kpi-value text-amber mono-num" id="al-anom-count">0</strong>
+          <span class="kpi-meta">Fixed bills suppressed</span>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">48h Double-Charges</h2>
+            <p class="card-sub">Identical merchant &amp; exact amount</p>
+          </div>
+        </div>
+        <div id="duplicates-list" class="gap-sm"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Unusual-Spend Anomalies</h2>
+            <p class="card-sub">&gt;2.5× category median (≥4 debits)</p>
+          </div>
+        </div>
+        <div id="anomalies-list" class="gap-sm"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Price Hikes (&gt;2%)</h2>
+            <p class="card-sub">Latest vs prior cycle average</p>
+          </div>
+        </div>
+        <div id="hikes-list" class="gap-sm"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Transaction Ledger</h2>
+            <p class="card-sub" id="txn-count-sub">0 transactions</p>
+          </div>
+        </div>
+        <div class="gap-sm">
+          <label class="sr-only" for="txn-search">Search transactions</label>
+          <input type="search" id="txn-search" class="text-control" placeholder="Search merchant, narration, account…" autocomplete="off">
+          <div class="filter-pills-row" role="group" aria-label="Filter transactions by flag">
+            <button type="button" class="chip-btn is-active" data-flag="all">All</button>
+            <button type="button" class="chip-btn" data-flag="personal">Personal</button>
+            <button type="button" class="chip-btn" data-flag="reimbursable">Reimbursable</button>
+            <button type="button" class="chip-btn" data-flag="transfer">Transfers</button>
+          </div>
+        </div>
+        <div id="txn-list" class="mt-8"></div>
+      </article>
+    </section>
+
+    <!-- TAB 4: IMPORT & SETTINGS -->
+    <section id="panel-import" class="tab-panel is-hidden" role="tabpanel" aria-label="Import and Settings">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Import CSV Statement</h2>
+            <p class="card-sub">Auto-detects delimiter, BOM &amp; UPI brands</p>
+          </div>
+          <span class="pill pill-teal">SHA-256 Dedup</span>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="import-account-input">Account Tag</label>
+          <input type="text" id="import-account-input" class="text-control" list="accounts-list" maxlength="60" value="Main Checking" placeholder="e.g. Main Checking">
+        </div>
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop a CSV statement file">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0-4 4m4-4 4 4"/>
+              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </div>
+          <p class="dropzone-title">Pick or drop a bank / UPI CSV</p>
+          <p class="dropzone-sub">Processed locally in your browser via exact BigInt math</p>
+          <input type="file" id="csv-file-input" class="sr-only" accept=".csv,.tsv,.txt,text/csv,text/plain">
+          <button type="button" id="btn-pick-csv" class="btn btn-primary btn-compact">Choose CSV File</button>
+        </div>
+        <div id="import-feedback" class="strip strip-success mt-12 is-hidden" role="status"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Demo &amp; Controls</h2>
+            <p class="card-sub">Explore instantly or export clean records</p>
+          </div>
+          <span class="pill pill-muted" id="storage-engine-pill">IndexedDB</span>
+        </div>
+        <button type="button" id="btn-load-demo" class="btn btn-secondary btn-block">Load Demo Data (Alex · Multi-Account)</button>
+        <div class="grid-2-btns mt-8">
+          <button type="button" id="btn-export-csv" class="btn btn-secondary btn-compact">Export CSV</button>
+          <button type="button" id="btn-export-json" class="btn btn-secondary btn-compact">Export JSON</button>
+        </div>
+        <div class="mt-12">
+          <div class="pref-row">
+            <div class="pref-label">
+              <strong>Currency</strong>
+              <span>Formats symbols &amp; grouping</span>
+            </div>
+            <label class="sr-only" for="import-currency-select">Currency</label>
+            <select id="import-currency-select" class="select-control" aria-label="Currency">
+              <option value="INR">₹ INR</option>
+              <option value="USD">$ USD</option>
+              <option value="EUR">€ EUR</option>
+              <option value="GBP">£ GBP</option>
+            </select>
+          </div>
+          <div class="pref-row">
+            <div class="pref-label">
+              <strong>Appearance</strong>
+              <span>Warm Ivory or True Charcoal</span>
+            </div>
+            <button type="button" id="btn-import-theme" class="btn btn-secondary btn-compact" aria-pressed="false">Light (Warm Ivory)</button>
+          </div>
+          <div class="pref-row">
+            <div class="pref-label">
+              <strong>Local Storage</strong>
+              <span>Wipe all device transactions</span>
+            </div>
+            <button type="button" id="btn-open-wipe" class="btn btn-ghost-danger btn-compact">Wipe Data</button>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Install as App (PWA)</h2>
+            <p class="card-sub">Works offline on iPhone &amp; Android</p>
+          </div>
+        </div>
+        <button type="button" id="btn-install-pwa" class="btn btn-primary btn-block is-hidden">Install SubGuard App</button>
+        <p class="muted-copy mt-8"><strong>iPhone / iPad (Safari):</strong></p>
+        <ol class="guide-steps">
+          <li>Open SubGuard in Safari.</li>
+          <li>Tap the <strong>Share</strong> icon in the toolbar.</li>
+          <li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+        </ol>
+        <p class="muted-copy mt-8"><strong>Android (Chrome / APK):</strong> Tap the browser menu and select <strong>Install app</strong>, or install the signed <code>SubGuard-android.apk</code> from GitHub Releases.</p>
+      </article>
+
+      <article class="card privacy-card">
+        <div class="strip-body">
+          <svg class="icon-sm icon-emerald" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 2.5L16.5 5.2v4.6c0 4-2.8 6.8-6.5 8-3.7-1.2-6.5-4-6.5-8V5.2L10 2.5Z"/>
+            <path d="M7.3 10.1l1.9 1.9 3.6-3.7"/>
+          </svg>
+          <div>
+            <h2 class="card-title">100% Offline · Zero Internet Permission in APK</h2>
+            <p class="card-sub">OS-enforced privacy with zero servers</p>
+          </div>
+        </div>
+        <ul class="privacy-list">
+          <li>Android APK removes <code>android.permission.INTERNET</code> from the manifest.</li>
+          <li>Strict Content Security Policy blocks external scripts, fonts, and connections.</li>
+          <li>All data stays on this device in IndexedDB with localStorage fallback.</li>
+          <li>CSV exports neutralize spreadsheet formula injection (<code>= + - @</code>).</li>
+        </ul>
+      </article>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" role="tablist" aria-label="Primary navigation">
+    <button type="button" class="nav-tab is-active" role="tab" aria-selected="true" data-tab="overview">
+      <span class="nav-icon-wrap" aria-hidden="true">
+        <svg class="icon-nav" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2.8" y="2.8" width="6.2" height="6.2" rx="1.5"/>
+          <rect x="11" y="2.8" width="6.2" height="6.2" rx="1.5"/>
+          <rect x="2.8" y="11" width="6.2" height="6.2" rx="1.5"/>
+          <rect x="11" y="11" width="6.2" height="6.2" rx="1.5"/>
+        </svg>
+      </span>
+      <span class="nav-label">Overview</span>
+    </button>
+    <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="renewals">
+      <span class="nav-icon-wrap" aria-hidden="true">
+        <svg class="icon-nav" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4.5" width="14" height="12.5" rx="2"/>
+          <path d="M6.8 2.8v3M13.2 2.8v3M3 8.2h14"/>
+          <path d="M7.5 12.2l1.8 1.8 3.3-3.3"/>
+        </svg>
+        <span class="nav-badge is-hidden" id="badge-renewals">0</span>
+      </span>
+      <span class="nav-label">Renewals</span>
+    </button>
+    <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="alerts">
+      <span class="nav-icon-wrap" aria-hidden="true">
+        <svg class="icon-nav" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 3.2L17.2 16H2.8L10 3.2Z"/>
+          <path d="M10 8v3.6M10 13.8h.01"/>
+        </svg>
+        <span class="nav-badge badge-danger is-hidden" id="badge-alerts">0</span>
+      </span>
+      <span class="nav-label">Alerts &amp; Txns</span>
+    </button>
+    <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="import">
+      <span class="nav-icon-wrap" aria-hidden="true">
+        <svg class="icon-nav" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 12.8V3.5m0 0-3.2 3.2M10 3.5l3.2 3.2"/>
+          <path d="M3.8 13.2v2a1.8 1.8 0 0 0 1.8 1.8h8.8a1.8 1.8 0 0 0 1.8-1.8v-2"/>
+        </svg>
+      </span>
+      <span class="nav-label">Import</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+
+  <div id="wipe-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="wipe-modal-title">
+    <div class="modal-card">
+      <div class="modal-icon-danger" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 3.2L17.2 16H2.8L10 3.2Z"/>
+          <path d="M10 8v3.7M10 14h.01"/>
+        </svg>
+      </div>
+      <h2 id="wipe-modal-title">Wipe all local SubGuard data?</h2>
+      <p class="muted-copy">This permanently removes all transactions, import history, and subscription statuses from this device's offline storage.</p>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-wipe" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btn-confirm-wipe" class="btn btn-danger">Wipe Data</button>
+      </div>
+    </div>
+  </div>
+
+  <datalist id="accounts-list">
+    <option value="Main Account"></option>
+    <option value="Main Checking"></option>
+    <option value="Rewards Credit Card"></option>
+    <option value="Savings Vault"></option>
+    <option value="Cash Wallet"></option>
+  </datalist>
+
+  <script src="./finance.js" defer></script>
+  <script src="./store.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

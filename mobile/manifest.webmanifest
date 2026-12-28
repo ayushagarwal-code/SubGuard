@@ -1,0 +1,38 @@
+{
+  "name": "SubGuard",
+  "short_name": "SubGuard",
+  "description": "100% offline bank & UPI expense, duplicate-charge, and subscription tracker with exact BigInt accounting.",
+  "display": "standalone",
+  "start_url": "./",
+  "scope": "./",
+  "orientation": "portrait-primary",
+  "background_color": "#fafaf8",
+  "theme_color": "#fafaf8",
+  "categories": ["finance", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

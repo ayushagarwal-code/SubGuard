@@ -88,6 +88,28 @@ Override the local SQLite location via `--data-dir <path>` or the `SUBGUARD_HOME
 - Windows: `%LOCALAPPDATA%\SubGuard\subguard.sqlite3`
 - macOS / Linux: `~/.subguard/subguard.sqlite3`
 
+## Mobile (Android APK & iPhone PWA)
+
+SubGuard ships with a **100% offline mobile app** inside [`mobile/`](mobile/) — available as both an installable **Android APK** (Capacitor 6.2.0) and an **iPhone / Android PWA** powered by exact `BigInt` minor-unit accounting and IndexedDB local storage (with `localStorage` fallback).
+
+![SubGuard Mobile Dashboard](docs/mobile-screenshot.png)
+
+### Option A — Android Signed APK (Zero Internet Permission)
+
+1. Download `SubGuard-android.apk` and `SubGuard-android.apk.sha256` from [GitHub Releases](https://github.com/ayushagarwal-code/SubGuard/releases).
+2. Verify the SHA-256 checksum locally, then install the APK.
+3. The CI build explicitly removes `android.permission.INTERNET` (with `tools:node="remove"`) from the merged Android manifest and verifies via `aapt dump permissions` and `apksigner verify --print-certs`.
+4. Release APKs are signed with a persistent **PKCS12 keystore** and use a monotonically increasing `versionCode` so installing a newer release updates **in place without losing local IndexedDB data**.
+
+> **Maintainers (Release Signing):** Configure these GitHub Actions repository secrets before pushing a `v*` tag: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Tag builds fail loudly if any secret is missing.
+
+### Option B — iPhone / Android Offline PWA (GitHub Pages)
+
+1. Open `https://ayushagarwal-code.github.io/SubGuard/` once while online (GitHub Pages workflow: [`.github/workflows/pages.yml`](.github/workflows/pages.yml)).
+2. **iPhone / iPad (Safari):** Tap **Share → Add to Home Screen → Add**.
+3. **Android (Chrome):** Tap the menu → **Install app**.
+4. The cache-first service worker (`mobile/sw.js`) caches all assets locally so subsequent launches work completely offline.
+
 ## Security & Privacy
 
 - **100% offline:** Zero cloud APIs, zero telemetry, zero external fonts or CDNs.

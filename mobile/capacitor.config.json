@@ -1,0 +1,12 @@
+{
+  "appId": "io.github.ayushagarwalcode.subguard",
+  "appName": "SubGuard",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  }
+}

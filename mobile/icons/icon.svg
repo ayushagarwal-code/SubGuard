@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SubGuard Logo">
+  <rect width="64" height="64" rx="16" fill="#141816"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+  <path d="M32 11 L49 18.2 V31.8 C49 42.6 41.4 49.8 32 53.2 C22.6 49.8 15 42.6 15 31.8 V18.2 Z" fill="#1f2522" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M23.5 26.5 H40.5" stroke="#818cf8" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M23.5 33 H33.5" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M24.5 40 L29.2 44.2 L39.5 34.2" fill="none" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
