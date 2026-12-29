@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard v1.2.0 — Editorial Fintech UI, zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
+/* SubGuard v1.2.2 — Editorial Fintech UI, zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
 
 (function () {
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -838,7 +838,7 @@
     clearNode(tbody);
     if (!dups.alerts || dups.alerts.length === 0) {
       const tr = el("tr");
-      const td = el("td", "muted-note", "No accidental double-charges detected within 48 hours.");
+      const td = el("td", "muted-note", "No suspected duplicate charges detected within 2 calendar days.");
       td.colSpan = 6;
       tr.appendChild(td);
       tbody.appendChild(tr);
@@ -1027,6 +1027,7 @@
 
   function buildTxnQueryParams() {
     const params = new URLSearchParams();
+    params.set("currency", document.getElementById("currency-select").value);
     const s = document.getElementById("txn-search").value.trim();
     const acct = document.getElementById("txn-account").value;
     const flag = document.getElementById("txn-flag-filter").value;
@@ -1185,7 +1186,7 @@
         );
         tr.appendChild(dirTd);
 
-        const sym = (state.report && state.report.currency_symbol) || "";
+        const sym = txn.currency + " ";
         const prefix = txn.direction === "credit" ? "+" : "-";
         const amtTd = el(
           "td",
@@ -1345,6 +1346,7 @@
           body: JSON.stringify({ currency: evt.target.value }),
         });
         await loadDashboard();
+        await loadTransactions();
       } catch (err) {
         showToast(err.message, "error");
       }

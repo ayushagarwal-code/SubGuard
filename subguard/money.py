@@ -146,6 +146,16 @@ def parse_amount_to_minor(raw: str | Decimal | int) -> tuple[int, bool, str | No
     if not _NUMBER_CORE_RE.match(text):
         raise ValueError(f"Unrecognized monetary format: {raw!r}")
 
+    grouping = r"(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})"
+    if "," in text and "." in text:
+        whole = text.rsplit("," if text.rfind(",") > text.rfind(".") else ".", 1)[0]
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})+" if "." in whole else grouping, whole):
+            raise ValueError(f"Invalid grouping: {raw!r}")
+    elif "," in text and not re.fullmatch(r"\d+,\d{1,2}", text) and not re.fullmatch(grouping, text):
+        raise ValueError(f"Invalid grouping: {raw!r}")
+    elif text.count(".") > 1 and not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        raise ValueError(f"Invalid grouping: {raw!r}")
+
     # Disambiguate decimal vs thousands separator.
     if "," in text and "." in text:
         if text.rfind(",") > text.rfind("."):

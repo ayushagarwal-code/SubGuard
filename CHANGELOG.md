@@ -4,6 +4,11 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-29
+
+### Fixed
+- Keep currency-specific totals and budgets, require corroboration for transfer detection, reject malformed amount grouping and correct mobile onboarding.
+
 ## [1.2.0] - 2026-12-28
 
 ### Changed

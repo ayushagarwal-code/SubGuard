@@ -34,8 +34,8 @@
       </div>
 
       <div class="topbar-actions">
-        <label class="sr-only" for="currency-select">Display currency</label>
-        <select id="currency-select" class="select-control select-compact" aria-label="Display currency">
+        <label class="sr-only" for="currency-select">Currency filter (no conversion)</label>
+        <select id="currency-select" class="select-control select-compact" aria-label="Currency filter (no conversion)">
           {% for curr in currencies %}
           <option value="{{ curr.code }}" {% if curr.code == active_currency %}selected{% endif %}>{{ curr.label }}</option>
           {% endfor %}
@@ -98,7 +98,7 @@
           <span class="step-num step-num-amber mono-num">3</span>
           <div>
             <strong>Plan ahead &amp; spot spikes</strong>
-            <p>Track 30/60/90-day renewals, MoM deltas, &gt;2.5× unusual-spend anomalies, &gt;2% hikes, and 48h double-charges.</p>
+            <p>Track 30/60/90-day renewals, MoM deltas, &gt;2.5× unusual-spend anomalies, &gt;2% hikes, and suspected duplicates within 2 calendar days.</p>
           </div>
         </div>
       </div>
@@ -445,7 +445,7 @@
       <section id="panel-alerts" class="tab-panel is-hidden" role="tabpanel">
         <div class="kpi-strip">
           <article class="kpi-cell kpi-accent-crimson">
-            <span class="kpi-label">Duplicate Charges (48h)</span>
+            <span class="kpi-label">Suspected Duplicates</span>
             <strong class="kpi-value text-crimson mono-num" id="alert-kpi-dups">0</strong>
             <span class="kpi-meta" id="alert-kpi-recovery">Potential recovery: —</span>
           </article>
@@ -480,7 +480,7 @@
           <div class="card-header card-header-padded">
             <div>
               <h2>Possible Double-Charges</h2>
-              <p class="card-sub">Same merchant &amp; exact amount within 48 hours</p>
+              <p class="card-sub">Same merchant &amp; exact amount within 2 calendar days</p>
             </div>
           </div>
           <div class="table-wrap">

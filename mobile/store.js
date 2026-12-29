@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.0 — IndexedDB local persistence with clean localStorage fallback.
+/* SubGuard Mobile v1.2.2 — IndexedDB local persistence with clean localStorage fallback.
  * Stores BigInt minor units safely as decimal integer strings (zero float precision loss).
  */
 
@@ -146,6 +146,15 @@
     var db = await openDb();
     if (!db) {
       var st = readFallbackState();
+      var prefix = F.normalizeCurrencyCode(st.settings.currency || "INR").toLowerCase() + "|";
+      var migrated = false;
+      Object.keys(st.subStates).forEach(function(k) {
+        if (!/^(?:inr|usd|eur|gbp)\|/.test(k)) {
+          if (!st.subStates[prefix + k]) st.subStates[prefix + k] = st.subStates[k];
+          delete st.subStates[k]; migrated = true;
+        }
+      });
+      if (migrated) writeFallbackState(st);
       return {
         engine: "localStorage",
         currency: F.normalizeCurrencyCode(st.settings.currency || "INR"),
@@ -163,6 +172,20 @@
     var settings = {};
     settingRows.forEach(function (r) { settings[r.key] = r.value; });
     var subStates = {};
+    var legacy = subRows.filter(function(r) { return !/^(?:inr|usd|eur|gbp)\|/.test(r.merchant_key); });
+    if (legacy.length) {
+      var prefix = F.normalizeCurrencyCode(settings.currency || "INR").toLowerCase() + "|";
+      await new Promise(function(resolve, reject) {
+        var tx = db.transaction("sub_states", "readwrite"), store = tx.objectStore("sub_states");
+        legacy.forEach(function(r) {
+          var prevKey = r.merchant_key;
+          r.merchant_key = prefix + prevKey;
+          if (!subRows.some(function(other) { return other !== r && other.merchant_key === r.merchant_key; })) store.put(r);
+          store.delete(prevKey);
+        });
+        tx.oncomplete = resolve; tx.onerror = function() { reject(tx.error); }; tx.onabort = function() { reject(tx.error); };
+      });
+    }
     subRows.forEach(function (r) {
       subStates[r.merchant_key] = { status: r.status, note: r.note || "", updated_at: r.updated_at || "" };
     });

@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.0 — Strict-CSP offline UI controller.
+/* SubGuard Mobile v1.2.2 — Strict-CSP offline UI controller.
  * ZERO innerHTML, ZERO inline style=, ZERO .style., ZERO external requests.
  */
 
@@ -370,13 +370,17 @@
     var rep = state.report;
     var sum = rep.summary;
     var subs = rep.subscriptions;
-    var hasTxns = state.transactions.length > 0;
+    var hasTxns = state.transactions.some(function(t) { return F.normalizeCurrencyCode(t.currency || state.currency) === state.currency; });
 
     setHidden(byId("empty-state"), hasTxns);
     setHidden(byId("overview-kpi-grid"), !hasTxns);
     setHidden(byId("overview-content"), !hasTxns);
 
     if (!hasTxns) {
+      var empty = byId("empty-state");
+      empty.querySelector("h2").textContent = state.transactions.length ? "No transactions in " + state.currency : "Your offline ledger is empty";
+      empty.querySelector("p").textContent = state.transactions.length ? "Choose another currency filter to view existing transactions. No conversion occurs." : "Import a bank statement CSV or load fictional demo data.";
+      byId("btn-empty-demo").hidden = Boolean(state.transactions.length);
       setHidden(byId("exclusion-strip"), true);
       setHidden(byId("alert-strip"), true);
       return;
@@ -668,14 +672,14 @@
     var rep = state.report;
     byId("al-dup-count").textContent = String(rep.duplicates.count);
     byId("al-dup-recovery").textContent =
-      rep.duplicates.count > 0 ? "Recoverable: " + rep.duplicates.potential_recovery_fmt : "No duplicates found";
+      rep.duplicates.count > 0 ? "Suspected (review): " + rep.duplicates.potential_recovery_fmt : "No duplicates found";
     byId("al-anom-count").textContent = String(rep.anomalies.count);
 
     /* Duplicates */
     var dupList = byId("duplicates-list");
     clearEl(dupList);
     if (rep.duplicates.alerts.length === 0) {
-      dupList.appendChild(el("p", { class: "muted-copy", text: "No accidental 48h double-charges detected." }));
+      dupList.appendChild(el("p", { class: "muted-copy", text: "No suspected duplicates within 2 calendar days." }));
     } else {
       rep.duplicates.alerts.forEach(function (d) {
         dupList.appendChild(
@@ -879,13 +883,14 @@
     try {
       state.currency = await Store.setCurrency(nextCode);
       computeAndRender();
-      showToast("Currency set to " + state.currency);
+      showToast("Currency filter: " + state.currency + " (no conversion)");
     } catch (_err) {
       showToast("Could not save currency setting");
     }
   }
 
   async function handleLoadDemo() {
+    if (state.transactions.length && !window.confirm("Demo data is fictional. Loading it will mix it with existing records. Continue?")) return;
     try {
       var bundle = F.generateDemoBundle(state.currency);
       var totalInserted = 0;
@@ -974,7 +979,7 @@
 
   async function handleSubStatusChange(merchantKey, status) {
     try {
-      await Store.setSubscriptionState(merchantKey, status, "");
+      await Store.setSubscriptionState(state.currency.toLowerCase() + "|" + merchantKey, status, "");
       await reloadFromStore();
       showToast("Subscription marked " + status);
     } catch (_err) {
@@ -1108,7 +1113,7 @@
 
     /* Formula-safe CSV & JSON exports */
     byId("btn-export-csv").addEventListener("click", function () {
-      var csv = F.exportTransactionsCsv(state.report.annotated_transactions);
+      var csv = F.exportTransactionsCsv(state.transactions);
       triggerDownload(csv, "subguard-transactions.csv", "text/csv;charset=utf-8");
       showToast("Exported formula-safe CSV");
     });
