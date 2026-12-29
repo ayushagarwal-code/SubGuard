@@ -17,8 +17,22 @@ fi
 sudo chmod a+rw /dev/kvm
 # sdkmanager may close stdin when finished; do not use a pipe that fails on SIGPIPE.
 sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
-printf 'no\n' | avdmanager create avd --force --name jarvis-qa --package 'system-images;android-34;google_apis;x86_64'
+# Pin all current and legacy SDK preference paths to one disposable directory.
+export ANDROID_SDK_HOME="$RUNNER_TEMP/jarvis-android"
+export ANDROID_USER_HOME="$ANDROID_SDK_HOME/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+AVD_DIR="$ANDROID_AVD_HOME/jarvis-qa.avd"
+printf 'no\n' | avdmanager create avd --force --name jarvis-qa --package 'system-images;android-34;google_apis;x86_64' --path "$AVD_DIR"
+# Some avdmanager builds put the locator file under a different user-home path.
+# Use the actual generated config to create its deterministic locator if absent.
+test -s "$AVD_DIR/config.ini"
+if [[ ! -s "$ANDROID_AVD_HOME/jarvis-qa.ini" ]]; then
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$AVD_DIR" > "$ANDROID_AVD_HOME/jarvis-qa.ini"
+fi
 EMULATOR="$ANDROID_HOME/emulator/emulator"
+"$EMULATOR" -list-avds | grep -Fx jarvis-qa
 "$EMULATOR" -avd jarvis-qa -no-window -no-audio -gpu swiftshader_indirect -no-boot-anim -no-snapshot -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
 EMULATOR_PID=$!
 cleanup() { adb emu kill >/dev/null 2>&1 || true; kill "$EMULATOR_PID" 2>/dev/null || true; }
@@ -30,6 +44,9 @@ for _ in $(seq 1 180); do
 done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]
 adb shell input keyevent 82
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
 launch() {
   local component
   component="$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PACKAGE" | tr -d '\r' | tail -1)"
@@ -39,6 +56,17 @@ launch() {
   sleep 6
   adb shell pidof "$PACKAGE" | grep -Eq '[0-9]'
   adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity)' | grep -F "$PACKAGE"
+  # Capture the actual visible native UI for a real-user sanity check. The app must expose a WebView.
+  adb shell uiautomator dump /sdcard/jarvis-ui.xml
+  adb pull /sdcard/jarvis-ui.xml "$RUNNER_TEMP/jarvis-ui.xml" >/dev/null
+  python3 - "$RUNNER_TEMP/jarvis-ui.xml" "$PACKAGE" <<'PYUI'
+import sys, xml.etree.ElementTree as ET
+root=ET.parse(sys.argv[1]).getroot()
+nodes=[n for n in root.iter('node') if n.get('package')==sys.argv[2]]
+assert any(n.get('class')=='android.webkit.WebView' for n in nodes), 'No visible app WebView'
+assert any((n.get('text') or n.get('content-desc') or '').strip() for n in nodes), 'Blank/unlabeled native WebView'
+PYUI
+  adb exec-out screencap -p > "$RUNNER_TEMP/jarvis-native-screen.png"
   # A process can stay alive after an Activity crash; check the crash buffer too.
   if adb logcat -b crash -d | grep -F "Process: $PACKAGE,"; then return 1; fi
 }
