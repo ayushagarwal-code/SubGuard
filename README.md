@@ -94,12 +94,12 @@ SubGuard ships with a **100% offline mobile app** inside [`mobile/`](mobile/) �
 
 ![SubGuard Mobile Dashboard](docs/mobile-screenshot.png)
 
-### Option A — Android Signed APK (Zero Internet Permission)
+### Option A — Android APK (Zero Internet Permission)
 
 1. Download `SubGuard-android.apk` and `SubGuard-android.apk.sha256` from [GitHub Releases](https://github.com/ayushagarwal-code/SubGuard/releases).
 2. Verify the SHA-256 checksum locally, then install the APK.
 3. The CI build explicitly removes `android.permission.INTERNET` (with `tools:node="remove"`) from the merged Android manifest and verifies via `aapt dump permissions` and `apksigner verify --print-certs`.
-4. Release APKs are signed with a persistent **PKCS12 keystore** and use a monotonically increasing `versionCode` so installing a newer release updates **in place without losing local IndexedDB data**.
+4. Release APKs use a persistent **release keystore** and a monotonically increasing `versionCode` so installing a newer release updates **in place without losing local IndexedDB data**.
 
 > **Maintainers (Release Signing):** Configure these GitHub Actions repository secrets before pushing a `v*` tag: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Tag builds fail loudly if any secret is missing.
 
