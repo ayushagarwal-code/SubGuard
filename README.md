@@ -47,6 +47,12 @@ subguard web
 
 On Windows, you can also double-click `StartSubGuard.bat` (auto-uses `py -3` or `python`).
 
+### How to Use It Properly (3 Easy Steps)
+
+1. **Add your recurring bills & subscriptions once** (or import your bank statement CSV/PDF) — pick your main currency so totals add up cleanly.
+2. **Check upcoming renewals & alerts once a month:** Spot forgotten trials, price hikes, and overlapping services before they auto-charge.
+3. **Save a backup file before switching phones:** Use **Export Backup** so your records stay safe on your own device (zero cloud accounts needed).
+
 ## CLI Usage
 
 ```bash
