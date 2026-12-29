@@ -1014,6 +1014,21 @@
   }
 
   function registerServiceWorker() {
+    // APK assets are bundled. Do not register a browser SW in Capacitor:
+    // it can serve stale code after updates or interfere with offline launch.
+    // Unregister the legacy worker only; preserve IndexedDB/localStorage and records.
+    var native = Boolean(window.Capacitor &&
+      typeof window.Capacitor.isNativePlatform === "function" &&
+      window.Capacitor.isNativePlatform());
+    if (native) {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.getRegistrations()
+          .then(registrations => Promise.all(registrations.map(reg => reg.unregister())))
+          .catch(() => {});
+      }
+      return;
+    }
+
     if ("serviceWorker" in navigator) {
       try {
         navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
