@@ -9,6 +9,8 @@ const outDir = path.join(rootDir, "www");
 const RUNTIME_ENTRIES = [
   "index.html",
   "styles.css",
+  "guide.css",
+  "guide.js",
   "theme.js",
   "finance.js",
   "store.js",

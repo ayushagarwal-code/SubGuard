@@ -249,7 +249,7 @@ jobs:
 
           echo "=== Required Web Assets Check ==="
           CONTENTS=$(unzip -l "$APK")
-          for asset in index.html styles.css theme.js finance.js store.js app.js manifest.webmanifest sw.js; do
+          for asset in index.html styles.css guide.css guide.js theme.js finance.js store.js app.js manifest.webmanifest sw.js; do
             echo "$CONTENTS" | grep -q "assets/public/$asset" || {
               echo "::error::Missing bundled asset: assets/public/$asset"
               exit 1
