@@ -56,6 +56,25 @@ def is_self_transfer_narration(merchant: str, description: str) -> bool:
     return any(kw in combined for kw in SELF_TRANSFER_KEYWORDS)
 
 
+def has_transfer_pair_evidence(debit, credit) -> bool:
+    """Require a matched reference or complementary own-account narration."""
+    dr_ref = str(debit.get("reference") or "").strip().casefold()
+    cr_ref = str(credit.get("reference") or "").strip().casefold()
+    if dr_ref and dr_ref == cr_ref:
+        return True
+    dr_desc = str(debit.get("description") or "").casefold()
+    cr_desc = str(credit.get("description") or "").casefold()
+    dr_merchant = str(debit.get("merchant") or "").casefold().strip()
+    cr_merchant = str(credit.get("merchant") or "").casefold().strip()
+    dr_account = sanitize_account_label(debit.get("account_label")).casefold()
+    cr_account = sanitize_account_label(credit.get("account_label")).casefold()
+    # Account names corroborate transfer directions; same amounts alone never qualify.
+    return bool(dr_merchant and cr_merchant
+                and dr_merchant in cr_account and cr_merchant in dr_account
+                and re.search(r"\b(?:move|transfer|sweep)\b", dr_desc)
+                and re.search(r"\bfrom\b", cr_desc))
+
+
 def default_data_dir() -> Path:
     """Resolve platform-native local data directory (override via SUBGUARD_HOME)."""
     env_home = os.environ.get("SUBGUARD_HOME", "").strip()
@@ -182,9 +201,11 @@ class SubGuardStore:
 
                 CREATE TABLE IF NOT EXISTS budgets (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    category TEXT NOT NULL UNIQUE,
+                    category TEXT NOT NULL,
+                    currency TEXT NOT NULL,
                     limit_minor INTEGER NOT NULL CHECK(limit_minor > 0),
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(category, currency)
                 );
 
                 CREATE TABLE IF NOT EXISTS subscription_states (
@@ -201,6 +222,28 @@ class SubGuardStore:
                 """
             )
             self._migrate_transactions_table(conn)
+            self._migrate_budget_currency(conn)
+            old_currency = conn.execute("SELECT value FROM settings WHERE key='currency'").fetchone()
+            code = normalize_currency_code(old_currency["value"] if old_currency else "INR").lower()
+            for state in conn.execute("SELECT merchant_key FROM subscription_states").fetchall():
+                key = state["merchant_key"]
+                if not re.match(r"^(?:inr|usd|eur|gbp)\|", key):
+                    conn.execute("UPDATE OR IGNORE subscription_states SET merchant_key=? WHERE merchant_key=?", (code + "|" + key, key))
+
+    def _migrate_budget_currency(self, conn):
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(budgets)")}
+        if "currency" in cols:
+            return
+        row = conn.execute("SELECT value FROM settings WHERE key='currency'").fetchone()
+        code = normalize_currency_code(row["value"] if row else "INR")
+        conn.execute("ALTER TABLE budgets RENAME TO budgets_legacy")
+        conn.execute("""CREATE TABLE budgets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL,
+            currency TEXT NOT NULL, limit_minor INTEGER NOT NULL CHECK(limit_minor > 0),
+            updated_at TEXT NOT NULL, UNIQUE(category,currency))""")
+        conn.execute("""INSERT INTO budgets (id,category,currency,limit_minor,updated_at)
+            SELECT id,category,?,limit_minor,updated_at FROM budgets_legacy""", (code,))
+        conn.execute("DROP TABLE budgets_legacy")
 
     def _migrate_transactions_table(self, conn: sqlite3.Connection) -> None:
         """Safe, idempotent additive SQLite migration from v1.0.0 -> v1.1.0."""
@@ -380,60 +423,15 @@ class SubGuardStore:
         rows = conn.execute(
             """
             SELECT id, txn_date, merchant, description, amount_minor, direction,
-                   account_label, is_transfer, transfer_locked
+                   account_label, currency, reference, is_transfer, transfer_locked
             FROM transactions
             ORDER BY txn_date ASC, id ASC
             """
         ).fetchall()
-        matched_ids: set[int] = set()
+        from .analyzer import detect_internal_transfer_indices
 
-        # Pass 1: explicit self-transfer narration keywords.
-        for r in rows:
-            if is_self_transfer_narration(str(r["merchant"]), str(r["description"])):
-                matched_ids.add(int(r["id"]))
-
-        # Pass 2: exact-amount debit + credit pair across DIFFERENT accounts within 2 days.
-        by_amount: dict[int, list[sqlite3.Row]] = {}
-        for r in rows:
-            by_amount.setdefault(int(r["amount_minor"]), []).append(r)
-
-        for amt, group in by_amount.items():
-            if amt <= 0 or len(group) < 2:
-                continue
-            debits = [r for r in group if r["direction"] == "debit"]
-            credits = [r for r in group if r["direction"] == "credit"]
-            if not debits or not credits:
-                continue
-            candidates: list[tuple[int, int, int]] = []
-            for dr in debits:
-                dr_id = int(dr["id"])
-                dr_acct = sanitize_account_label(str(dr["account_label"])).lower()
-                try:
-                    dr_date = dt.date.fromisoformat(str(dr["txn_date"]))
-                except ValueError:
-                    continue
-                for cr in credits:
-                    cr_id = int(cr["id"])
-                    cr_acct = sanitize_account_label(str(cr["account_label"])).lower()
-                    if dr_acct == cr_acct:
-                        continue
-                    try:
-                        cr_date = dt.date.fromisoformat(str(cr["txn_date"]))
-                    except ValueError:
-                        continue
-                    gap = abs((cr_date - dr_date).days)
-                    if gap <= 2:
-                        candidates.append((gap, dr_id, cr_id))
-            candidates.sort()
-            used_dr: set[int] = set()
-            used_cr: set[int] = set()
-            for _gap, dr_id, cr_id in candidates:
-                if dr_id in used_dr or cr_id in used_cr:
-                    continue
-                used_dr.add(dr_id)
-                used_cr.add(cr_id)
-                matched_ids.add(dr_id)
-                matched_ids.add(cr_id)
+        records = [dict(row) for row in rows]
+        matched_ids = {records[i]["id"] for i in detect_internal_transfer_indices(records)}
 
         updated_count = 0
         for r in rows:
@@ -488,6 +486,7 @@ class SubGuardStore:
         transfer: str = "",
         sort: str = "date_desc",
         limit: int | None = None,
+        currency: str = "",
     ) -> list[dict[str, object]]:
         """Query stored transactions with safe parameterized filters."""
         clauses: list[str] = []
@@ -503,6 +502,9 @@ class SubGuardStore:
         if category and category.strip():
             clauses.append("category = ?")
             params.append(category.strip())
+        if currency:
+            clauses.append("currency = ?")
+            params.append(normalize_currency_code(currency))
         if direction in ("debit", "credit"):
             clauses.append("direction = ?")
             params.append(direction)
@@ -711,7 +713,7 @@ class SubGuardStore:
     def list_budgets(self) -> list[dict[str, object]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, category, limit_minor, updated_at FROM budgets ORDER BY category ASC"
+                "SELECT id, category, currency, limit_minor, updated_at FROM budgets ORDER BY category ASC"
             ).fetchall()
             out: list[dict[str, object]] = []
             for r in rows:
@@ -726,20 +728,21 @@ class SubGuardStore:
         if int(limit_minor) <= 0:
             raise ValueError("Budget limit must be greater than zero.")
         now = _utc_now_iso()
+        code = self.get_currency()
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO budgets (category, limit_minor, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(category) DO UPDATE SET
+                INSERT INTO budgets (category, currency, limit_minor, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(category, currency) DO UPDATE SET
                     limit_minor = excluded.limit_minor,
                     updated_at = excluded.updated_at
                 """,
-                (category, int(limit_minor), now),
+                (category, code, int(limit_minor), now),
             )
             row = conn.execute(
-                "SELECT id, category, limit_minor, updated_at FROM budgets WHERE category = ?",
-                (category,),
+                "SELECT id, category, currency, limit_minor, updated_at FROM budgets WHERE category = ? AND currency = ?",
+                (category, code),
             ).fetchone()
             out = dict(row)
             out["limit"] = decimal_str(int(out["limit_minor"]))
@@ -747,7 +750,7 @@ class SubGuardStore:
 
     def delete_budget(self, category: str) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM budgets WHERE category = ?", (category,))
+            cur = conn.execute("DELETE FROM budgets WHERE category = ? AND currency = ?", (category, self.get_currency()))
             return cur.rowcount > 0
 
     def get_subscription_states(self) -> dict[str, dict[str, str]]:
@@ -770,6 +773,8 @@ class SubGuardStore:
         key = (merchant or "").strip().lower()
         if not key:
             raise ValueError("Merchant name cannot be empty.")
+        if not re.match(r"^(?:inr|usd|eur|gbp)\|", key):
+            key = self.get_currency().lower() + "|" + key
         now = _utc_now_iso()
         safe_note = (note or "").strip()[:240]
         with self._connect() as conn:

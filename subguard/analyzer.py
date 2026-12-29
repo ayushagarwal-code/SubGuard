@@ -28,6 +28,7 @@ from .store import (
     DEFAULT_ACCOUNT_LABEL,
     SubGuardStore,
     is_self_transfer_narration,
+    has_transfer_pair_evidence,
     sanitize_account_label,
 )
 
@@ -95,22 +96,20 @@ def detect_internal_transfer_indices(
     - one-to-one exact-amount debit + credit pairs across DIFFERENT accounts within <= 2 days
     """
     flagged: set[int] = set()
-    by_amount: dict[int, list[int]] = defaultdict(list)
+    by_amount: dict[tuple[str, int], list[int]] = defaultdict(list)
 
     for idx, txn in enumerate(transactions):
         if bool(txn.get("transfer_locked", False)):
             if bool(txn.get("is_transfer", False)):
                 flagged.add(idx)
             continue
-        if bool(txn.get("is_transfer", False)):
-            flagged.add(idx)
-        elif is_self_transfer_narration(
+        if is_self_transfer_narration(
             str(txn.get("merchant", "")), str(txn.get("description", ""))
         ):
             flagged.add(idx)
         amt = int(txn.get("amount_minor", 0))
         if amt > 0:
-            by_amount[amt].append(idx)
+            by_amount[(normalize_currency_code(str(txn.get("currency", "INR"))), amt)].append(idx)
 
     for _amt, idxs in by_amount.items():
         if len(idxs) < 2:
@@ -135,7 +134,7 @@ def detect_internal_transfer_indices(
                 except ValueError:
                     continue
                 gap = abs((cr_date - dr_date).days)
-                if gap <= max_days:
+                if gap <= max_days and has_transfer_pair_evidence(transactions[di], transactions[ci]):
                     pairs.append((gap, di, ci))
         pairs.sort()
         used_d: set[int] = set()
@@ -264,6 +263,7 @@ def detect_subscriptions(
 ) -> dict[str, object]:
     """Detect recurring debits, cadence, price hikes (>2%), and monthly/annual burn."""
     code = normalize_currency_code(currency)
+    transactions = [t for t in transactions if normalize_currency_code(str(t.get("currency", code))) == code]
     state_map = states or {}
     transfer_idxs = detect_internal_transfer_indices(transactions)
 
@@ -329,7 +329,7 @@ def detect_subscriptions(
         last_date = dates[-1]
         next_date = _advance_renewal_date(last_date, cadence)
         merchant_display = str(cycles[-1].get("merchant", merchant_key))
-        state_entry = state_map.get(merchant_key, {})
+        state_entry = state_map.get(code.lower() + "|" + merchant_key, state_map.get(merchant_key, {}))
         status = str(state_entry.get("status", "active"))
         note = str(state_entry.get("note", ""))
 
@@ -555,6 +555,7 @@ def build_mom_comparison(
 ) -> dict[str, object]:
     """Compare active month vs previous calendar month by category using exact Decimal math."""
     code = normalize_currency_code(currency)
+    transactions = [t for t in transactions if normalize_currency_code(str(t.get("currency", code))) == code]
     months = sorted(
         {str(t.get("txn_date", ""))[:7] for t in transactions if len(str(t.get("txn_date", ""))) >= 7},
         reverse=True,
@@ -673,6 +674,7 @@ def detect_anomalies(
     at least 10 days apart, e.g. monthly rent or steady subscriptions) so alerts stay actionable.
     """
     code = normalize_currency_code(currency)
+    transactions = [t for t in transactions if normalize_currency_code(str(t.get("currency", code))) == code]
     transfer_idxs = detect_internal_transfer_indices(transactions)
     by_cat: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     pair_dates: dict[tuple[str, int], list[dt.date]] = defaultdict(list)
@@ -774,6 +776,7 @@ def detect_duplicates(
 ) -> dict[str, object]:
     """Detect accidental double-charges: same merchant + exact amount within 48 hours."""
     code = normalize_currency_code(currency)
+    transactions = [t for t in transactions if normalize_currency_code(str(t.get("currency", code))) == code]
     transfer_idxs = detect_internal_transfer_indices(transactions)
     grouped: dict[tuple[str, int], list[Mapping[str, object]]] = defaultdict(list)
 
@@ -858,6 +861,8 @@ def build_cashflow_summary(
     Reimbursable expenses are excluded from personal burn unless include_reimbursable=True.
     """
     code = normalize_currency_code(currency)
+    transactions = [t for t in transactions if normalize_currency_code(str(t.get("currency", code))) == code]
+    budgets = [b for b in (budgets or []) if normalize_currency_code(str(b.get("currency", code))) == code]
     acct_filter_clean = account_filter.strip()
     acct_filter_lc = acct_filter_clean.lower()
 
@@ -1159,6 +1164,7 @@ def build_full_report(
     """Assemble the complete offline dashboard report from SQLite store."""
     active_currency = normalize_currency_code(currency) if currency else store.get_currency()
     all_txns = store.list_transactions(sort="date_desc")
+    all_txns = [t for t in all_txns if normalize_currency_code(str(t.get("currency", active_currency))) == active_currency]
     budgets = store.list_budgets()
     rules = store.list_rules()
     states = store.get_subscription_states()

@@ -273,6 +273,7 @@ def create_app(
             transfer=transfer,
             sort=sort,
             limit=limit,
+            currency=request.args.get("currency", "").strip(),
         )
         return jsonify(
             {
@@ -544,6 +545,7 @@ def create_app(
             reimbursable=request.args.get("reimbursable", "").strip().lower(),
             transfer=request.args.get("transfer", "").strip().lower(),
             sort="date_desc",
+            currency=request.args.get("currency", "").strip(),
         )
         payload = export_transactions_csv(txns)
         return Response(

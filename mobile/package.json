@@ -1,18 +1,19 @@
 {
   "name": "subguard-mobile",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "private": true,
   "description": "SubGuard 100% offline mobile PWA and Capacitor Android wrapper",
   "scripts": {
     "build": "node scripts/copy-www.mjs",
     "sync:www": "node scripts/copy-www.mjs",
-    "cap:sync": "node scripts/copy-www.mjs && cap sync android"
+    "cap:sync": "node scripts/copy-www.mjs && cap sync android",
+    "test": "node tests/qa.cjs"
   },
   "dependencies": {
-    "@capacitor/core": "6.2.0",
-    "@capacitor/android": "6.2.0"
+    "@capacitor/core": "6.2.4",
+    "@capacitor/android": "6.2.4"
   },
   "devDependencies": {
-    "@capacitor/cli": "6.2.0"
+    "@capacitor/cli": "6.2.4"
   }
 }

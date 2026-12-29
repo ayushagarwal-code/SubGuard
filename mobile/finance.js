@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.0 — Exact BigInt minor-unit finance engine (zero binary float).
+/* SubGuard Mobile v1.2.2 — Exact BigInt minor-unit finance engine (zero binary float).
  * Exposes window.SubGuardFinance with pure browser JS accounting, smart CSV parsing,
  * UPI/brand normalization, SHA-256 deduplication, renewals, anomalies, and safe exports.
  */
@@ -215,6 +215,16 @@
 
     if (!/^[\d.,]+$/.test(text)) {
       throw new Error("Unrecognized monetary format: " + raw);
+    }
+
+    var grouping = /^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})$/;
+    if (text.includes(",") && text.includes(".")) {
+      var whole = text.slice(0, Math.max(text.lastIndexOf(","), text.lastIndexOf(".")));
+      if (!(whole.includes(".") ? /^\d{1,3}(?:\.\d{3})+$/.test(whole) : grouping.test(whole))) throw new Error("Invalid grouping: " + raw);
+    } else if (text.includes(",") && !/^\d+,\d{1,2}$/.test(text) && !grouping.test(text)) {
+      throw new Error("Invalid grouping: " + raw);
+    } else if (text.split(".").length > 2 && !/^\d{1,3}(?:\.\d{3})+$/.test(text)) {
+      throw new Error("Invalid grouping: " + raw);
     }
 
     var hasComma = text.indexOf(",") !== -1;
@@ -1267,6 +1277,19 @@
     ["yearly", 350, 380],
   ];
 
+  function hasTransferPairEvidence(debit, credit) {
+    var drRef = String(debit.reference || "").trim().toLowerCase();
+    var crRef = String(credit.reference || "").trim().toLowerCase();
+    if (drRef && drRef === crRef) return true;
+    var drMerchant = String(debit.merchant || "").trim().toLowerCase();
+    var crMerchant = String(credit.merchant || "").trim().toLowerCase();
+    return Boolean(drMerchant && crMerchant &&
+      sanitizeAccountLabel(credit.account_label).toLowerCase().includes(drMerchant) &&
+      sanitizeAccountLabel(debit.account_label).toLowerCase().includes(crMerchant) &&
+      /\b(?:move|transfer|sweep)\b/i.test(debit.description || "") &&
+      /\bfrom\b/i.test(credit.description || ""));
+  }
+
   function detectInternalTransferIndices(transactions) {
     var flagged = new Set();
     var byAmount = new Map();
@@ -1277,10 +1300,10 @@
         if (txn.is_transfer) flagged.add(i);
         continue;
       }
-      if (txn.is_transfer || isSelfTransferNarration(txn.merchant, txn.description)) {
+      if (isSelfTransferNarration(txn.merchant, txn.description)) {
         flagged.add(i);
       }
-      var amtKey = toBigInt(txn.amount_minor).toString();
+      var amtKey = normalizeCurrencyCode(txn.currency || "INR") + "|" + toBigInt(txn.amount_minor).toString();
       if (toBigInt(txn.amount_minor) > 0n) {
         if (!byAmount.has(amtKey)) byAmount.set(amtKey, []);
         byAmount.get(amtKey).push(i);
@@ -1306,7 +1329,7 @@
           var crDay = isoToDayNum(transactions[ci].txn_date);
           if (crDay === null) continue;
           var gap = Math.abs(crDay - drDay);
-          if (gap <= 2) pairs.push({ gap: gap, di: di, ci: ci });
+          if (gap <= 2 && hasTransferPairEvidence(transactions[di], transactions[ci])) pairs.push({ gap: gap, di: di, ci: ci });
         }
       }
       pairs.sort(function (a, b) {
@@ -1424,6 +1447,7 @@
 
   function detectSubscriptions(transactions, statesMap, currency) {
     var code = normalizeCurrencyCode(currency);
+    transactions = transactions.filter(function(t) { return normalizeCurrencyCode(t.currency || code) === code; });
     var states = statesMap || {};
     var transferIdxs = detectInternalTransferIndices(transactions);
     var grouped = new Map();
@@ -1481,7 +1505,7 @@
       var annualMinor = annualEquivalentMinor(latestAmt, cadence);
       var lastDate = cycles[cycles.length - 1].txn_date;
       var nextDate = advanceRenewalDate(lastDate, cadence, 1);
-      var st = states[mKey] || {};
+      var st = states[code.toLowerCase() + "|" + mKey] || {};
       var status = st.status === "ignored" || st.status === "cancelled" ? st.status : "active";
 
       items.push({
@@ -1667,6 +1691,7 @@
 
   function detectDuplicates(transactions, currency) {
     var code = normalizeCurrencyCode(currency);
+    transactions = transactions.filter(function(t) { return normalizeCurrencyCode(t.currency || code) === code; });
     var transferIdxs = detectInternalTransferIndices(transactions);
     var grouped = new Map();
 
@@ -1729,6 +1754,7 @@
 
   function detectAnomalies(transactions, currency, monthFilter) {
     var code = normalizeCurrencyCode(currency);
+    transactions = transactions.filter(function(t) { return normalizeCurrencyCode(t.currency || code) === code; });
     var transferIdxs = detectInternalTransferIndices(transactions);
     var byCat = new Map();
     var pairDays = new Map();
@@ -1826,6 +1852,7 @@
 
   function buildMomComparison(personalTxns, currency, activeMonth) {
     var code = normalizeCurrencyCode(currency);
+    personalTxns = personalTxns.filter(function(t) { return normalizeCurrencyCode(t.currency || code) === code; });
     var monthSet = new Set();
     for (var i = 0; i < personalTxns.length; i += 1) {
       if (personalTxns[i].txn_date && personalTxns[i].txn_date.length >= 7) {
@@ -1912,6 +1939,7 @@
   function buildFullReport(allTransactions, options) {
     var opts = options || {};
     var code = normalizeCurrencyCode(opts.currency);
+    allTransactions = allTransactions.filter(function(t) { return normalizeCurrencyCode(t.currency || code) === code; });
     var monthFilter = String(opts.month || "").trim();
     var accountFilter = String(opts.account || "").trim();
     var acctLc = accountFilter.toLowerCase();

@@ -32,12 +32,12 @@
           <h1 class="brand-title">SubGuard</h1>
           <span class="pill pill-emerald"><span class="status-dot dot-emerald" aria-hidden="true"></span>Offline</span>
         </div>
-        <p class="brand-sub">Exact BigInt local ledger · v1.2.0</p>
+        <p class="brand-sub">Exact BigInt local ledger · v1.2.2</p>
       </div>
     </div>
     <div class="topbar-actions">
-      <label class="sr-only" for="currency-select">Display currency</label>
-      <select id="currency-select" class="select-control select-top" aria-label="Display currency">
+      <label class="sr-only" for="currency-select">Currency filter (no conversion)</label>
+      <select id="currency-select" class="select-control select-top" aria-label="Currency filter (no conversion)">
         <option value="INR">₹ INR</option>
         <option value="USD">$ USD</option>
         <option value="EUR">€ EUR</option>
@@ -269,7 +269,7 @@
         <article class="kpi-cell kpi-accent-crimson">
           <span class="kpi-label">Double-Charges</span>
           <strong class="kpi-value text-crimson mono-num" id="al-dup-count">0</strong>
-          <span class="kpi-meta" id="al-dup-recovery">Within 48 hours</span>
+          <span class="kpi-meta" id="al-dup-recovery">Within 2 calendar days</span>
         </article>
         <article class="kpi-cell kpi-accent-amber">
           <span class="kpi-label">Anomalies (&gt;2.5×)</span>
@@ -281,7 +281,7 @@
       <article class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">48h Double-Charges</h2>
+            <h2 class="card-title">Suspected Duplicates</h2>
             <p class="card-sub">Identical merchant &amp; exact amount</p>
           </div>
         </div>

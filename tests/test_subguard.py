@@ -678,7 +678,7 @@ class CliSmokeTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0)
         self.assertIn(__version__, proc.stdout)
-        self.assertEqual(__version__, "1.2.0")
+        self.assertEqual(__version__, "1.2.2")
 
 
 class EncryptedPdfTests(unittest.TestCase):

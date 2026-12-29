@@ -1,0 +1,13 @@
+const assert=require("node:assert/strict");
+global.window=global;require("../finance.js");
+const F=SubGuardFinance;
+const a={id:1,txn_date:"2026-12-01",merchant:"Store",description:"QA debit",currency:"INR",account_label:"Checking",direction:"debit",amount_minor:10000n,category:"Shopping"};
+const b={...a,id:2,currency:"USD",account_label:"Card",direction:"credit",description:"QA credit"};
+assert.equal(F.detectInternalTransferIndices([a,b]).size,0);
+assert.equal(F.detectInternalTransferIndices([a,{...b,currency:"INR"}]).size,0);
+assert.equal(F.detectInternalTransferIndices([{...a,reference:"test"},{...b,currency:"INR",reference:"test"}]).size,2);
+const rows=[a,{...a,id:2,currency:"USD"}];
+assert.equal(F.buildFullReport(rows,{currency:"INR"}).summary.total_spend_minor,10000n);
+assert.equal(F.buildFullReport(rows,{currency:"USD"}).summary.total_spend_minor,10000n);
+assert.throws(()=>F.parseAmountToMinor("1,2,3"));
+console.log("SubGuard JS regression fixtures passed");

@@ -1,285 +1,375 @@
+# Original Android build and tag/dispatch behavior retained.
+# Explicit main release marker enables the same signed candidate and Windows smoke gate.
 name: Build Android APK
-
-on:
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build-android:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Set up Node.js 20
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+    - name: Set up Temurin Java 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Set up Android SDK 34
+      uses: android-actions/setup-android@v3
+      with:
+        packages: platforms;android-34 build-tools;34.0.0 platform-tools
+    - name: Set up Python for manifest/Gradle patching & icons
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: Install Pillow for Android launcher icons
+      run: python -m pip install --upgrade pip && pip install pillow
+    - name: Prepare web assets & Capacitor Android project
+      working-directory: mobile
+      run: |
+        npm run build
+        npm ci --no-audit --no-fund
+        rm -rf android
+        npx cap add android
+        npx cap sync android
+    - name: Strip INTERNET permission & configure monotonic version + PKCS12 signing
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+        RUN_NUMBER: ${{ github.run_number }}
+      run: |
+        python - <<'PY'
+        import json
+        import os
+        import pathlib
+        import re
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
+        manifest_path = pathlib.Path("mobile/android/app/src/main/AndroidManifest.xml")
+        manifest = manifest_path.read_text(encoding="utf-8")
 
-      - name: Set up Temurin Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "17"
+        # Ensure xmlns:tools is declared for merged-manifest removal.
+        if "xmlns:tools=" not in manifest:
+            manifest = manifest.replace(
+                "<manifest ",
+                '<manifest xmlns:tools="http://schemas.android.com/tools" ',
+                1,
+            )
 
-      - name: Set up Android SDK 34
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platforms;android-34 build-tools;34.0.0 platform-tools"
+        # Remove any existing INTERNET permission lines, then explicitly block library merges.
+        manifest = re.sub(
+            r'\s*<uses-permission[^>]*android\.permission\.INTERNET[^>]*/>',
+            "",
+            manifest,
+        )
+        manifest = manifest.replace(
+            "</manifest>",
+            '    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />\n</manifest>',
+            1,
+        )
+        manifest_path.write_text(manifest, encoding="utf-8")
 
-      - name: Set up Python for manifest/Gradle patching & icons
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+        # Derive versionName (matching tag or package.json) and monotonic versionCode.
+        pkg = json.loads(pathlib.Path("mobile/package.json").read_text(encoding="utf-8"))
+        ref_type = os.environ.get("REF_TYPE", "")
+        ref_name = os.environ.get("REF_NAME", "")
+        version_name = ref_name.lstrip("v") if ref_type == "tag" and ref_name.startswith("v") else str(pkg["version"])
+        run_num = int(os.environ.get("RUN_NUMBER", "1"))
+        # Strictly increasing across every workflow run for seamless in-place upgrades.
+        version_code = 120000 + run_num
 
-      - name: Install Pillow for Android launcher icons
-        run: python -m pip install --upgrade pip && pip install pillow
+        gradle_path = pathlib.Path("mobile/android/app/build.gradle")
+        gradle = gradle_path.read_text(encoding="utf-8")
 
-      - name: Prepare web assets & Capacitor Android project
-        working-directory: mobile
-        run: |
-          npm run build
-          npm install --no-audit --no-fund
-          rm -rf android
-          npx cap add android
-          npx cap sync android
+        gradle, vc_n = re.subn(r"versionCode\s+\d+", f"versionCode {version_code}", gradle, count=1)
+        gradle, vn_n = re.subn(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', gradle, count=1)
+        assert vc_n == 1 and vn_n == 1, "Failed to update versionCode / versionName in build.gradle"
 
-      - name: Strip INTERNET permission & configure monotonic version + PKCS12 signing
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import pathlib
-          import re
+        signing_block = """
+            signingConfigs {
+                release {
+                    def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+                    if (ksPath) {
+                        storeFile file(ksPath)
+                        storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                        storeType "PKCS12"
+                        keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                        keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                    }
+                }
+            }
+        """
+        release_sig_line = """
+                    if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                        signingConfig signingConfigs.release
+                    }"""
+        gradle, rel_n = re.subn(
+            r"(buildTypes\s*\{\s*release\s*\{)",
+            r"\1" + release_sig_line,
+            gradle,
+            count=1,
+        )
+        assert rel_n == 1, "Failed to inject release signingConfig in build.gradle"
 
-          manifest_path = pathlib.Path("mobile/android/app/src/main/AndroidManifest.xml")
-          manifest = manifest_path.read_text(encoding="utf-8")
+        if "signingConfigs {" not in gradle:
+            gradle, bt_n = re.subn(r"(\n\s*buildTypes\s*\{)", signing_block + r"\1", gradle, count=1)
+            assert bt_n == 1, "Failed to inject signingConfigs into build.gradle"
 
-          # Ensure xmlns:tools is declared for merged-manifest removal.
-          if "xmlns:tools=" not in manifest:
-              manifest = manifest.replace(
-                  "<manifest ",
-                  '<manifest xmlns:tools="http://schemas.android.com/tools" ',
-                  1,
-              )
+        gradle_path.write_text(gradle, encoding="utf-8")
+        print(f"Patched manifest (INTERNET removed) + build.gradle (versionName={version_name}, versionCode={version_code})")
+        PY
+    - name: Generate Android launcher icons from SubGuard icons
+      run: |
+        python - <<'PY'
+        import pathlib
+        from PIL import Image
 
-          # Remove any existing INTERNET permission lines, then explicitly block library merges.
-          manifest = re.sub(
-              r'\s*<uses-permission[^>]*android\.permission\.INTERNET[^>]*/>',
-              "",
-              manifest,
-          )
-          manifest = manifest.replace(
-              "</manifest>",
-              '    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />\n</manifest>',
-              1,
-          )
-          manifest_path.write_text(manifest, encoding="utf-8")
+        base = pathlib.Path("mobile/android/app/src/main/res")
+        icon_any = Image.open("mobile/icons/icon-512.png").convert("RGBA")
+        icon_mask = Image.open("mobile/icons/icon-maskable.png").convert("RGBA")
 
-          # Derive versionName (matching tag or package.json) and monotonic versionCode.
-          pkg = json.loads(pathlib.Path("mobile/package.json").read_text(encoding="utf-8"))
-          ref_type = os.environ.get("REF_TYPE", "")
-          ref_name = os.environ.get("REF_NAME", "")
-          version_name = ref_name.lstrip("v") if ref_type == "tag" and ref_name.startswith("v") else str(pkg["version"])
-          run_num = int(os.environ.get("RUN_NUMBER", "1"))
-          # Strictly increasing across every workflow run for seamless in-place upgrades.
-          version_code = 120000 + run_num
-
-          gradle_path = pathlib.Path("mobile/android/app/build.gradle")
-          gradle = gradle_path.read_text(encoding="utf-8")
-
-          gradle, vc_n = re.subn(r"versionCode\s+\d+", f"versionCode {version_code}", gradle, count=1)
-          gradle, vn_n = re.subn(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', gradle, count=1)
-          assert vc_n == 1 and vn_n == 1, "Failed to update versionCode / versionName in build.gradle"
-
-          signing_block = """
-              signingConfigs {
-                  release {
-                      def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-                      if (ksPath) {
-                          storeFile file(ksPath)
-                          storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                          storeType "PKCS12"
-                          keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                          keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-                      }
-                  }
-              }
-          """
-          release_sig_line = """
-                      if (System.getenv("ANDROID_KEYSTORE_PATH")) {
-                          signingConfig signingConfigs.release
-                      }"""
-          gradle, rel_n = re.subn(
-              r"(buildTypes\s*\{\s*release\s*\{)",
-              r"\1" + release_sig_line,
-              gradle,
-              count=1,
-          )
-          assert rel_n == 1, "Failed to inject release signingConfig in build.gradle"
-
-          if "signingConfigs {" not in gradle:
-              gradle, bt_n = re.subn(r"(\n\s*buildTypes\s*\{)", signing_block + r"\1", gradle, count=1)
-              assert bt_n == 1, "Failed to inject signingConfigs into build.gradle"
-
-          gradle_path.write_text(gradle, encoding="utf-8")
-          print(f"Patched manifest (INTERNET removed) + build.gradle (versionName={version_name}, versionCode={version_code})")
-          PY
-
-      - name: Generate Android launcher icons from SubGuard icons
-        run: |
-          python - <<'PY'
-          import pathlib
-          from PIL import Image
-
-          base = pathlib.Path("mobile/android/app/src/main/res")
-          icon_any = Image.open("mobile/icons/icon-512.png").convert("RGBA")
-          icon_mask = Image.open("mobile/icons/icon-maskable.png").convert("RGBA")
-
-          densities = {
-              "mipmap-mdpi": 48,
-              "mipmap-hdpi": 72,
-              "mipmap-xhdpi": 96,
-              "mipmap-xxhdpi": 144,
-              "mipmap-xxxhdpi": 192,
-          }
-          fg_densities = {
-              "mipmap-mdpi": 108,
-              "mipmap-hdpi": 162,
-              "mipmap-xhdpi": 216,
-              "mipmap-xxhdpi": 324,
-              "mipmap-xxxhdpi": 432,
-          }
-          for folder, sz in densities.items():
-              out = base / folder
-              if out.exists():
-                  icon_any.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher.png")
-                  icon_any.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher_round.png")
-          for folder, sz in fg_densities.items():
-              out = base / folder
-              if out.exists():
-                  icon_mask.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher_foreground.png")
-          print("Updated Android launcher icons across all densities")
-          PY
-
-      - name: Validate signing secrets & decode PKCS12 keystore
-        id: signing
-        env:
-          IS_TAG: ${{ github.ref_type == 'tag' }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          MISSING=0
-          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [ -z "${!var}" ]; then
-              MISSING=1
-            fi
-          done
-
-          if [ "$MISSING" -eq 1 ]; then
-            if [ "$IS_TAG" = "true" ]; then
-              echo "::error::Missing required PKCS12 signing secret(s) (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to fall back to debug signing on a release tag!"
-              exit 1
-            fi
-            echo "::warning::PKCS12 signing secrets are not configured. Building a DEBUG-signed APK for dry-run verification only — debug builds CANNOT update release-signed installations in place."
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-          else
-            KS_PATH="$RUNNER_TEMP/release.p12"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
-            chmod 600 "$KS_PATH"
-            if [ ! -s "$KS_PATH" ]; then
-              echo "::error::Decoded PKCS12 keystore is empty."
-              exit 1
-            fi
-            echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+        densities = {
+            "mipmap-mdpi": 48,
+            "mipmap-hdpi": 72,
+            "mipmap-xhdpi": 96,
+            "mipmap-xxhdpi": 144,
+            "mipmap-xxxhdpi": 192,
+        }
+        fg_densities = {
+            "mipmap-mdpi": 108,
+            "mipmap-hdpi": 162,
+            "mipmap-xhdpi": 216,
+            "mipmap-xxhdpi": 324,
+            "mipmap-xxxhdpi": 432,
+        }
+        for folder, sz in densities.items():
+            out = base / folder
+            if out.exists():
+                icon_any.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher.png")
+                icon_any.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher_round.png")
+        for folder, sz in fg_densities.items():
+            out = base / folder
+            if out.exists():
+                icon_mask.resize((sz, sz), Image.Resampling.LANCZOS).save(out / "ic_launcher_foreground.png")
+        print("Updated Android launcher icons across all densities")
+        PY
+    - name: Validate signing secrets & decode PKCS12 keystore
+      id: signing
+      env:
+        IS_TAG: ${{ github.ref_type == 'tag' }}
+        ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      run: |
+        MISSING=0
+        for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+          if [ -z "${!var}" ]; then
+            MISSING=1
           fi
+        done
 
-      - name: Build SubGuard Android APK
-        working-directory: mobile/android
-        env:
-          BUILD_MODE: ${{ steps.signing.outputs.mode }}
-          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.ks_path }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          if [ "$BUILD_MODE" = "release" ]; then
-            ./gradlew assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/SubGuard-android.apk"
-          else
-            ./gradlew assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/SubGuard-android.apk"
-          fi
-          cd "$GITHUB_WORKSPACE/dist"
-          sha256sum SubGuard-android.apk > SubGuard-android.apk.sha256
-          cat SubGuard-android.apk.sha256
-
-      - name: Verify APK signature, offline manifest & bundled assets
-        env:
-          BUILD_MODE: ${{ steps.signing.outputs.mode }}
-        run: |
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
-          APK="dist/SubGuard-android.apk"
-
-          echo "=== Merged APK Permissions ==="
-          PERMS=$("$BUILD_TOOLS/aapt" dump permissions "$APK")
-          echo "$PERMS"
-          if echo "$PERMS" | grep -q "android.permission.INTERNET"; then
-            echo "::error::android.permission.INTERNET leaked into merged APK manifest!"
+        if [ "$MISSING" -eq 1 ]; then
+          if [ "$IS_TAG" = "true" ]; then
+            echo "::error::Missing required PKCS12 signing secret(s) (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to fall back to debug signing on a release tag!"
             exit 1
           fi
-          echo "OK: android.permission.INTERNET is NOT present in merged APK."
-
-          echo "=== APK Signature Verification ==="
-          "$BUILD_TOOLS/apksigner" verify --print-certs --verbose "$APK"
-
-          echo "=== Required Web Assets Check ==="
-          CONTENTS=$(unzip -l "$APK")
-          for asset in index.html styles.css guide.css guide.js theme.js finance.js store.js app.js manifest.webmanifest sw.js; do
-            echo "$CONTENTS" | grep -q "assets/public/$asset" || {
-              echo "::error::Missing bundled asset: assets/public/$asset"
-              exit 1
-            }
-          done
-          echo "OK: All SubGuard web assets bundled (mode=$BUILD_MODE)."
-
-      - name: Cleanup decoded keystore (always)
-        if: always()
-        run: |
-          if [ -f "$RUNNER_TEMP/release.p12" ]; then
-            if command -v shred >/dev/null 2>&1; then
-              shred -u "$RUNNER_TEMP/release.p12" || rm -f "$RUNNER_TEMP/release.p12"
-            else
-              rm -f "$RUNNER_TEMP/release.p12"
-            fi
+          echo "::warning::PKCS12 signing secrets are not configured. Building a DEBUG-signed APK for dry-run verification only — debug builds CANNOT update release-signed installations in place."
+          echo "mode=debug" >> "$GITHUB_OUTPUT"
+        else
+          KS_PATH="$RUNNER_TEMP/release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          if [ ! -s "$KS_PATH" ]; then
+            echo "::error::Decoded PKCS12 keystore is empty."
+            exit 1
           fi
+          echo "mode=release" >> "$GITHUB_OUTPUT"
+          echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Build SubGuard Android APK
+      working-directory: mobile/android
+      env:
+        BUILD_MODE: ${{ steps.signing.outputs.mode }}
+        ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.ks_path }}
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/dist"
+        if [ "$BUILD_MODE" = "release" ]; then
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/SubGuard-android.apk"
+        else
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/dist/SubGuard-android.apk"
+        fi
+        cd "$GITHUB_WORKSPACE/dist"
+        sha256sum SubGuard-android.apk > SubGuard-android.apk.sha256
+        cat SubGuard-android.apk.sha256
+    - name: Verify APK signature, offline manifest & bundled assets
+      env:
+        BUILD_MODE: ${{ steps.signing.outputs.mode }}
+      run: |
+        BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+        APK="dist/SubGuard-android.apk"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: SubGuard-android-apk
-          path: |
-            dist/SubGuard-android.apk
-            dist/SubGuard-android.apk.sha256
+        echo "=== Merged APK Permissions ==="
+        PERMS=$("$BUILD_TOOLS/aapt" dump permissions "$APK")
+        echo "$PERMS"
+        if echo "$PERMS" | grep -q "android.permission.INTERNET"; then
+          echo "::error::android.permission.INTERNET leaked into merged APK manifest!"
+          exit 1
+        fi
+        echo "OK: android.permission.INTERNET is NOT present in merged APK."
 
-      - name: Attach signed APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/SubGuard-android.apk
-            dist/SubGuard-android.apk.sha256
+        echo "=== APK Signature Verification ==="
+        "$BUILD_TOOLS/apksigner" verify --print-certs --verbose "$APK"
+
+        echo "=== Required Web Assets Check ==="
+        CONTENTS=$(unzip -l "$APK")
+        for asset in index.html styles.css guide.css guide.js theme.js finance.js store.js app.js manifest.webmanifest sw.js; do
+          echo "$CONTENTS" | grep -q "assets/public/$asset" || {
+            echo "::error::Missing bundled asset: assets/public/$asset"
+            exit 1
+          }
+        done
+        echo "OK: All SubGuard web assets bundled (mode=$BUILD_MODE)."
+    - name: Cleanup decoded keystore (always)
+      if: always()
+      run: |
+        if [ -f "$RUNNER_TEMP/release.p12" ]; then
+          if command -v shred >/dev/null 2>&1; then
+            shred -u "$RUNNER_TEMP/release.p12" || rm -f "$RUNNER_TEMP/release.p12"
+          else
+            rm -f "$RUNNER_TEMP/release.p12"
+          fi
+        fi
+    - name: Native Android install, offline restart, and upgrade verification
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name
+        == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        VERSION="$(node -p "require('./mobile/package.json').version")"
+        bash .github/qa/android_smoke.sh dist/SubGuard-android.apk io.github.ayushagarwalcode.subguard true "$VERSION"
+    - name: Upload APK artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: SubGuard-android-apk
+        path: |
+          dist/SubGuard-android.apk
+          dist/SubGuard-android.apk.sha256
+    - name: Upload verified Android package
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name
+        == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/upload-artifact@v4
+      with:
+        name: verified-android
+        path: |
+          dist/SubGuard-android.apk
+          dist/SubGuard-android.apk.sha256
+        if-no-files-found: error
+    - name: Attach signed APK to GitHub Release
+      if: startsWith(github.ref, 'refs/tags/v')
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          dist/SubGuard-android.apk
+          dist/SubGuard-android.apk.sha256
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 40
+  verified-windows:
+    runs-on: windows-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        cache: pip
+    - name: Install dependencies and PyInstaller
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e . pyinstaller
+    - name: Run test suite before packaging
+      run: python -B -m unittest discover -s tests -v
+    - name: Build SubGuard-windows.exe
+      shell: pwsh
+      run: |
+        pyinstaller --onefile --clean --name SubGuard-windows `
+          --add-data "subguard/templates;subguard/templates" `
+          --add-data "subguard/static;subguard/static" `
+          subguard_launcher.py
+        $hash = (Get-FileHash -Path "dist/SubGuard-windows.exe" -Algorithm SHA256).Hash.ToLower()
+        "$hash  SubGuard-windows.exe" | Out-File -FilePath "dist/SubGuard-windows.exe.sha256" -Encoding ascii -NoNewline
+    - name: Exercise packaged Windows CLI and local dashboard
+      run: python .github/qa/native_smoke.py dist/SubGuard-windows.exe SubGuard web --port "{port}" --no-browser
+    - name: Upload verified Windows package
+      uses: actions/upload-artifact@v4
+      with:
+        name: verified-windows
+        path: |
+          dist/SubGuard-windows.exe
+          dist/SubGuard-windows.exe.sha256
+        if-no-files-found: error
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name
+      == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    timeout-minutes: 25
+  publish-verified-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs:
+    - build-android
+    - verified-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: verified-*
+        path: verified-packages
+        merge-multiple: true
+    - name: Verify exact tested assets and publish new immutable version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |+
+        set -euo pipefail
+        TAG="$(python -c 'import json; print(json.load(open(".github/verified-release.json"))["tag"])')"
+        VERSION="$(node -p "require('./mobile/package.json').version")"
+        [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$VERSION" ]]
+        HEAD="$(git ls-remote origin refs/heads/main | cut -f1)"
+        [[ "$HEAD" == "$GITHUB_SHA" ]] || { echo 'Main advanced; refusing publication of stale commit.'; exit 1; }
+        if git ls-remote --exit-code origin "refs/tags/$TAG"; then
+          echo 'Tag already exists; refusing to overwrite an existing release.'; exit 1
+        else
+          code=$?; [[ "$code" == 2 ]]
+        fi
+        cd verified-packages
+        sha256sum -c -- *.sha256
+        gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG — verified QA fixes" --generate-notes --draft -- *.exe *.apk *.sha256
+        ASSETS="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+        [[ "$ASSETS" == 4 ]] || { echo 'Draft asset count mismatch; not publishing.'; exit 1; }
+        gh release edit "$TAG" --draft=false --latest
+
+'on':
+  push:
+    tags:
+    - v*
+    branches:
+    - main
+    paths:
+    - .github/verified-release.json
+  workflow_dispatch: null
+  pull_request:
+    branches:
+    - main

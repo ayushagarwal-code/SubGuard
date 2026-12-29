@@ -5,14 +5,14 @@
   "app": "SubGuard",
   "subtitle": "Spot forgotten subscriptions, renewals, and price hikes early.",
   "steps": [
-    "Add your recurring plans once (or import a bank statement CSV/PDF).",
-    "Pick your main currency so monthly and yearly totals add up cleanly.",
+    "Import a bank statement CSV to detect recurring payments. Desktop also supports PDF.",
+    "Choose a currency filter to view only transactions in that currency; no conversion occurs.",
     "Review upcoming renewals and overlap warnings once a month."
   ],
   "tips": [
-    "Add free trials immediately with their end date so they never auto-charge by surprise.",
+    "Use a separate reminder for trials not yet charged; this app detects renewals from imported statements.",
     "Watch for overlapping apps doing the same job.",
-    "Export a backup file before switching phones or PCs."
+    "Export CSV and report JSON for your records; they are not a full-state backup."
   ],
   "safety": "100% offline — your spending records stay strictly on your own device."
 };
