@@ -11,3 +11,12 @@ assert.equal(F.buildFullReport(rows,{currency:"INR"}).summary.total_spend_minor,
 assert.equal(F.buildFullReport(rows,{currency:"USD"}).summary.total_spend_minor,10000n);
 assert.throws(()=>F.parseAmountToMinor("1,2,3"));
 console.log("SubGuard JS regression fixtures passed");
+require("fake-indexeddb/auto");
+require("../store.js");
+(async () => {
+  const result = await Promise.all([SubGuardStore.importDrafts([a],{filename:"sample.csv"}),SubGuardStore.importDrafts([a],{filename:"same.csv"})]);
+  assert.equal(result.reduce((sum,r)=>sum+r.inserted_rows,0),1);
+  assert.equal(result.reduce((sum,r)=>sum+r.duplicate_rows,0),1);
+  assert.equal((await SubGuardStore.loadAllData()).transactions.length,1);
+  console.log("PASS concurrent IndexedDB import deduplication");
+})().catch(e=>{console.error(e);process.exitCode=1;});

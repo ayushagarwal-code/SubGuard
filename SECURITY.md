@@ -26,3 +26,7 @@ SubGuard is designed to run strictly offline on your own computer:
 ## Reporting a Vulnerability
 
 Please do not open public issues for security vulnerabilities. Report issues privately via GitHub Security Advisories on `ayushagarwal-code/SubGuard` with reproduction steps and expected vs. actual behavior.
+
+## Local data protection
+
+The live local database and attachments are not encrypted by this update. Use OS device/full-disk encryption and OS account access controls for sensitive data; private file permissions are defense in depth, not an encryption or secure-erasure guarantee. No cloud service or automatic data migration is introduced.

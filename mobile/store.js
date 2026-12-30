@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.2 — IndexedDB local persistence with clean localStorage fallback.
+/* SubGuard Mobile v1.2.3 — IndexedDB local persistence with clean localStorage fallback.
  * Stores BigInt minor units safely as decimal integer strings (zero float precision loss).
  */
 
@@ -76,11 +76,7 @@
   }
 
   function writeFallbackState(state) {
-    try {
-      window.localStorage.setItem(LS_KEY, JSON.stringify(state));
-    } catch (_err) {
-      /* Ignore quota failures cleanly */
-    }
+    window.localStorage.setItem(LS_KEY, JSON.stringify(state));
   }
 
   function openDb() {
@@ -329,9 +325,6 @@
     }
 
     /* IndexedDB transaction: check unique fingerprint index before insert */
-    var existingRows = await idbGetAll("transactions");
-    var existingSet = new Set(existingRows.map(function (r) { return r.fingerprint; }));
-
     return new Promise(function (resolve, reject) {
       var tx = db.transaction(["transactions", "imports"], "readwrite");
       var impStore = tx.objectStore("imports");
@@ -349,11 +342,15 @@
         imported_at: nowIso,
       };
 
-      var impReq = impStore.add(impRecord);
+      var existingReq = txnStore.getAll();
+      var existingSet;
       var inserted = 0;
       var duplicates = 0;
 
-      impReq.onsuccess = function () {
+      existingReq.onsuccess = function () {
+        existingSet = new Set(existingReq.result.map(function (r) { return r.fingerprint; }));
+        var impReq = impStore.add(impRecord);
+        impReq.onsuccess = function () {
         var impId = impReq.result;
         impRecord.id = impId;
         for (var j = 0; j < prepared.length; j += 1) {
@@ -370,10 +367,11 @@
         impRecord.inserted_rows = inserted;
         impRecord.duplicate_rows = duplicates;
         impStore.put(impRecord);
+        };
       };
 
       tx.oncomplete = function () { resolve(impRecord); };
-      tx.onerror = function () { reject(tx.error); };
+      tx.onabort = tx.onerror = function () { reject(tx.error || new Error("Import transaction aborted.")); };
     });
   }
 
