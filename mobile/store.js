@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.3 — IndexedDB local persistence with clean localStorage fallback.
+/* SubGuard Mobile v1.2.4 — IndexedDB local persistence with clean localStorage fallback.
  * Stores BigInt minor units safely as decimal integer strings (zero float precision loss).
  */
 
@@ -47,32 +47,29 @@
   }
 
   function readFallbackState() {
-    try {
-      var raw = window.localStorage.getItem(LS_KEY);
-      if (raw) {
+    var raw;
+    try { raw = window.localStorage.getItem(LS_KEY); }
+    catch (_err) { throw new Error("Local fallback storage is unavailable; nothing was overwritten."); }
+    if (raw !== null) {
+      try {
         var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          return {
-            nextTxnId: parsed.nextTxnId || 1,
-            nextImportId: parsed.nextImportId || 1,
-            transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-            imports: Array.isArray(parsed.imports) ? parsed.imports : [],
-            subStates: parsed.subStates && typeof parsed.subStates === "object" ? parsed.subStates : {},
-            settings: parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {},
-          };
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+            !Array.isArray(parsed.transactions) || !Array.isArray(parsed.imports)) {
+          throw new Error("Invalid fallback storage schema.");
         }
+        return {
+          nextTxnId: parsed.nextTxnId || 1,
+          nextImportId: parsed.nextImportId || 1,
+          transactions: parsed.transactions,
+          imports: parsed.imports,
+          subStates: parsed.subStates && typeof parsed.subStates === "object" ? parsed.subStates : {},
+          settings: parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {},
+        };
+      } catch (_err) {
+        throw new Error("Local fallback data could not be read; existing data was preserved. Do not clear app data until recovered.");
       }
-    } catch (_err) {
-      /* Return clean empty state */
     }
-    return {
-      nextTxnId: 1,
-      nextImportId: 1,
-      transactions: [],
-      imports: [],
-      subStates: {},
-      settings: {},
-    };
+    return {nextTxnId:1,nextImportId:1,transactions:[],imports:[],subStates:{},settings:{}};
   }
 
   function writeFallbackState(state) {
@@ -267,16 +264,19 @@
       var occ = seen.get(sig) || 0;
       seen.set(sig, occ + 1);
       var fp = await F.computeFingerprint(d.txn_date, minor, d.direction, d.description, occ, rowAcct);
+      var rowCurr = F.normalizeCurrencyCode(d.currency, currency);
+      var alternateFp = await F.sha256Hex("currency-v2|" + fp + "|" + rowCurr);
       var category = F.categorizeTransaction(d.merchant, d.description, d.direction);
       var isKwTrf = F.isSelfTransferNarration(d.merchant, d.description);
       prepared.push({
         fingerprint: fp,
+        alternate_fingerprint: alternateFp,
         txn_date: d.txn_date,
         description: d.description,
         merchant: d.merchant,
         amount_minor: minor.toString(),
         direction: d.direction,
-        currency: F.normalizeCurrencyCode(d.currency, currency),
+        currency: rowCurr,
         category: category,
         category_locked: false,
         reference: String(d.reference || "").slice(0, 120),
@@ -291,17 +291,20 @@
     var db = await openDb();
     if (!db) {
       var st = readFallbackState();
-      var existingFps = new Set(st.transactions.map(function (t) { return t.fingerprint; }));
+      var existingFps = new Map(st.transactions.map(function (t) { return [t.fingerprint, t.currency]; }));
       var impId = st.nextImportId++;
       var ins = 0;
       var dups = 0;
       for (var k = 0; k < prepared.length; k += 1) {
         var p = prepared[k];
+        if ((existingFps.has(p.fingerprint) && existingFps.get(p.fingerprint) !== p.currency) ||
+            existingFps.has(p.alternate_fingerprint)) p.fingerprint = p.alternate_fingerprint;
+        delete p.alternate_fingerprint;
         if (existingFps.has(p.fingerprint)) {
           dups += 1;
           continue;
         }
-        existingFps.add(p.fingerprint);
+        existingFps.set(p.fingerprint, p.currency);
         p.id = st.nextTxnId++;
         p.import_id = impId;
         st.transactions.push(p);
@@ -348,18 +351,21 @@
       var duplicates = 0;
 
       existingReq.onsuccess = function () {
-        existingSet = new Set(existingReq.result.map(function (r) { return r.fingerprint; }));
+        existingSet = new Map(existingReq.result.map(function (r) { return [r.fingerprint, r.currency]; }));
         var impReq = impStore.add(impRecord);
         impReq.onsuccess = function () {
         var impId = impReq.result;
         impRecord.id = impId;
         for (var j = 0; j < prepared.length; j += 1) {
           var item = prepared[j];
+          if ((existingSet.has(item.fingerprint) && existingSet.get(item.fingerprint) !== item.currency) ||
+              existingSet.has(item.alternate_fingerprint)) item.fingerprint = item.alternate_fingerprint;
+          delete item.alternate_fingerprint;
           if (existingSet.has(item.fingerprint)) {
             duplicates += 1;
             continue;
           }
-          existingSet.add(item.fingerprint);
+          existingSet.set(item.fingerprint, item.currency);
           item.import_id = impId;
           txnStore.add(item);
           inserted += 1;

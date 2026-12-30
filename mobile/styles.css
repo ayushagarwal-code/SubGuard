@@ -1,4 +1,4 @@
-/* SubGuard Mobile v1.2.3 — Editorial Fintech Clarity
+/* SubGuard Mobile v1.2.4 — Editorial Fintech Clarity
  * Warm Ivory Light (default) & True Charcoal Dark.
  * Zero inline styles, zero external CDNs, 44px+ touch targets, 60fps CSS-only motion.
  */
@@ -1627,3 +1627,5 @@ html[data-theme="dark"] .icon-moon { display: none; }
     border-radius: 16px 16px 0 0;
   }
 }
+
+.release-update-panel{display:flex;align-items:center;justify-content:flex-end;gap:.65rem;flex-wrap:wrap;padding:.45rem .75rem;font-size:.8rem} .release-update-panel a{color:inherit;text-decoration:underline} .release-update-panel button{font:inherit;padding:.35rem .6rem;border-radius:.4rem} .release-update-panel button[hidden]{display:none!important}

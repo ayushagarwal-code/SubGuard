@@ -1,8 +1,8 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.3 — 100% offline cache-first service worker. */
+/* SubGuard Mobile v1.2.4 — 100% offline cache-first service worker. */
 
-const CACHE_NAME = "subguard-mobile-v1.2.3-r3-g1";
+const CACHE_NAME = "subguard-mobile-v1.2.4-r3-g1";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const PRECACHE_ASSETS = [
   "./finance.js",
   "./store.js",
   "./app.js",
+  "./release-update.js",
   "./manifest.webmanifest",
   "./icons/icon.svg",
   "./icons/icon-192.png",
@@ -25,8 +26,14 @@ self.addEventListener("install", (event) => {
     caches
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(PRECACHE_ASSETS))
-      .then(() => self.skipWaiting())
+
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (!event.data || event.data.type !== "ACTIVATE_UPDATE" || !event.source?.url) return;
+  const source = new URL(event.source.url);
+  if (source.origin === SCOPE_URL.origin && source.pathname.startsWith(SCOPE_URL.pathname)) self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -44,40 +51,30 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+const SCOPE_URL = new URL(self.registration.scope);
+const ALLOWED_ASSET_PATHS = new Set(PRECACHE_ASSETS.map(asset => new URL(asset, SCOPE_URL).pathname));
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
-
-  let reqUrl;
-  try {
-    reqUrl = new URL(req.url);
-  } catch (_err) {
-    return;
-  }
-
-  /* Strict same-origin only: never proxy or fetch external origins. */
-  if (reqUrl.origin !== self.location.origin) return;
-
-  event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((cached) => {
-      if (cached) return cached;
-
-      return fetch(req)
-        .then((response) => {
-          if (response && response.status === 200 && response.type === "basic") {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(req, copy).catch(() => {});
-            });
-          }
-          return response;
-        })
-        .catch(() => {
-          if (req.mode === "navigate") {
-            return caches.match("./index.html");
-          }
-          return new Response("Offline", { status: 503, statusText: "Offline" });
-        });
-    })
-  );
+  const url = new URL(req.url);
+  // Never cache other portfolio apps, private LAN API results or external URLs.
+  if (url.origin !== SCOPE_URL.origin || !ALLOWED_ASSET_PATHS.has(url.pathname)) return;
+  event.respondWith(caches.open(CACHE_NAME).then(async (cache) => {
+    const cached = await cache.match(req, {ignoreSearch: true});
+    if (cached) return cached;
+    try {
+      const response = await fetch(req);
+      if (response && response.status === 200 && response.type === "basic") {
+        await cache.put(req, response.clone()).catch(() => {});
+      }
+      return response;
+    } catch (_err) {
+      if (req.mode === "navigate") {
+        const index = await cache.match(new URL("./index.html", SCOPE_URL).href);
+        if (index) return index;
+      }
+      return new Response("Offline — resource not cached.", {status: 503});
+    }
+  }));
 });

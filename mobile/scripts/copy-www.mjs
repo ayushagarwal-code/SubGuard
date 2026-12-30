@@ -15,6 +15,7 @@ const RUNTIME_ENTRIES = [
   "finance.js",
   "store.js",
   "app.js",
+  "release-update.js",
   "manifest.webmanifest",
   "sw.js",
   "icons",

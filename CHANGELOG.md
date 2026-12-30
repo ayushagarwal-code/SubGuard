@@ -4,6 +4,14 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.4] - 2026-12-30
+
+### Changed
+- Preserve same-value distinct-currency transactions without changing legacy fingerprints, index transfer corroboration for busy ledgers, test 5,000-record stress cases.
+- Official release update link; user-controlled PWA activation with strictly app-scoped cache lookup and no forced background reload.
+
+- Preserve malformed offline fallback data rather than silently overwriting it; surface storage failures.
+
 ## [1.2.3] - 2026-12-30
 
 ### Fixed

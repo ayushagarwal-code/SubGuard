@@ -372,6 +372,15 @@ class SubGuardStore:
                     draft.merchant, draft.description, draft.direction, custom_rules
                 )
                 row_curr = normalize_currency_code(draft.currency, fallback=safe_curr)
+                # Old fingerprints intentionally remain stable. If an amount/date/description/
+                # account occurrence collides with another currency, keep the legitimate row
+                # under a domain-separated currency fingerprint rather than silently deduping.
+                alternate = hashlib.sha256(f"currency-v2|{fingerprint}|{row_curr}".encode("utf-8")).hexdigest()
+                existing = conn.execute("SELECT currency FROM transactions WHERE fingerprint = ?", (fingerprint,)).fetchone()
+                if (existing and existing["currency"] != row_curr) or conn.execute(
+                    "SELECT 1 FROM transactions WHERE fingerprint = ?", (alternate,)
+                ).fetchone():
+                    fingerprint = alternate
                 is_reimb = 1 if getattr(draft, "is_reimbursable", False) else 0
                 is_kw_transfer = 1 if is_self_transfer_narration(draft.merchant, draft.description) else 0
                 ins = conn.execute(
