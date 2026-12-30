@@ -51,7 +51,7 @@ On Windows, you can also double-click `StartSubGuard.bat` (auto-uses `py -3` or 
 
 1. **Add your recurring bills & subscriptions once** (or import your bank statement CSV/PDF) — pick your main currency so totals add up cleanly.
 2. **Check upcoming renewals & alerts once a month:** Spot forgotten trials, price hikes, and overlapping services before they auto-charge.
-3. **Save a backup file before switching phones:** Use **Export Backup** so your records stay safe on your own device (zero cloud accounts needed).
+3. **Save a backup file before switching phones:** In the mobile Import tab, use **Export Recovery Backup**. The unencrypted, checksum-verified JSON includes transactions, import history, currency and subscription choices; keep it privately and use **Restore Backup** on an empty mobile ledger. The restore refuses to overwrite existing records. CSV and report JSON exports are analysis formats, not full recovery files.
 
 ## CLI Usage
 

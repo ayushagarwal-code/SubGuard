@@ -1,8 +1,8 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.4 — 100% offline cache-first service worker. */
+/* SubGuard Mobile v1.2.5 — 100% offline cache-first service worker. */
 
-const CACHE_NAME = "subguard-mobile-v1.2.4-r3-g1";
+const CACHE_NAME = "subguard-mobile-v1.2.5-r1-g1";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",

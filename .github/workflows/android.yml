@@ -33,6 +33,7 @@ jobs:
       run: |
         npm run build
         npm ci --no-audit --no-fund
+        npm test
         rm -rf android
         npx cap add android
         npx cap sync android

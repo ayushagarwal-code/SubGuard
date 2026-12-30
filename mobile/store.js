@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.4 — IndexedDB local persistence with clean localStorage fallback.
+/* SubGuard Mobile v1.2.5 — IndexedDB local persistence with clean localStorage fallback.
  * Stores BigInt minor units safely as decimal integer strings (zero float precision loss).
  */
 
@@ -447,6 +447,198 @@
     });
   }
 
+  /* Portable local recovery. Export is a consistent read snapshot; restore is
+     intentionally only into an empty ledger and is one atomic IDB transaction. */
+  var BACKUP_SCHEMA = "subguard-mobile-backup/v1";
+  var MAX_BACKUP_BYTES = 16 * 1024 * 1024;
+  var MAX_BACKUP_ROWS = 20000;
+  var BACKUP_STORES = ["transactions", "imports", "sub_states", "settings"];
+
+  function backupInvalid(label) {
+    throw new Error("Invalid backup: " + label + ". Existing data was not changed.");
+  }
+
+  function backupObject(value, label) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) backupInvalid(label);
+  }
+
+  function backupText(value, label, max, allowEmpty) {
+    if (typeof value !== "string" || value.length > max || (!allowEmpty && !value.trim())) backupInvalid(label);
+    return value;
+  }
+
+  function backupInt(value, label, min) {
+    if (!Number.isSafeInteger(value) || value < min || value >= Number.MAX_SAFE_INTEGER - 1) backupInvalid(label);
+    return value;
+  }
+
+  function backupCurrency(value) {
+    if (!Object.prototype.hasOwnProperty.call(F.SUPPORTED_CURRENCIES, value)) backupInvalid("currency");
+    return value;
+  }
+
+  function backupDate(value, label) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) backupInvalid(label);
+    var date = new Date(value + "T00:00:00Z");
+    if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value) backupInvalid(label);
+    return value;
+  }
+
+  function backupBool(value, label) {
+    if (typeof value !== "boolean") backupInvalid(label);
+    return value;
+  }
+
+  function backupRows(rows, label) {
+    if (!Array.isArray(rows) || rows.length > MAX_BACKUP_ROWS) backupInvalid(label + " count");
+    return rows;
+  }
+
+  function validateBackupPayload(payload) {
+    backupObject(payload, "payload");
+    var importIds = new Set(), txnIds = new Set(), fingerprints = new Set(), stateKeys = new Set();
+    var imports = backupRows(payload.imports, "imports").map(function (row) {
+      backupObject(row, "import row");
+      var id = backupInt(row.id, "import ID", 1);
+      if (importIds.has(id)) backupInvalid("duplicate import ID");
+      importIds.add(id);
+      return {
+        id: id,
+        filename: backupText(row.filename, "filename", 140, false),
+        file_type: backupText(row.file_type, "file type", 20, false),
+        currency: backupCurrency(row.currency),
+        account_label: backupText(row.account_label, "account", 60, false),
+        total_rows: backupInt(row.total_rows, "total rows", 0),
+        inserted_rows: backupInt(row.inserted_rows, "inserted rows", 0),
+        duplicate_rows: backupInt(row.duplicate_rows, "duplicate rows", 0),
+        skipped_rows: backupInt(row.skipped_rows, "skipped rows", 0),
+        imported_at: backupText(row.imported_at, "import timestamp", 80, false),
+      };
+    });
+    var transactions = backupRows(payload.transactions, "transactions").map(function (row) {
+      backupObject(row, "transaction row");
+      var id = backupInt(row.id, "transaction ID", 1);
+      var fingerprint = backupText(row.fingerprint, "fingerprint", 64, false);
+      if (!/^[0-9a-f]{64}$/.test(fingerprint) || txnIds.has(id) || fingerprints.has(fingerprint)) backupInvalid("duplicate or invalid transaction identity");
+      txnIds.add(id); fingerprints.add(fingerprint);
+      var impId = backupInt(row.import_id, "source import ID", 0);
+      if (impId && !importIds.has(impId)) backupInvalid("unknown source import");
+      var minor = backupText(row.amount_minor, "exact amount", 40, false);
+      if (!/^(0|[1-9]\d{0,39})$/.test(minor)) backupInvalid("exact amount");
+      if (row.direction !== "debit" && row.direction !== "credit") backupInvalid("direction");
+      var account = backupText(row.account_label, "account", 60, false);
+      if (F.sanitizeAccountLabel(account) !== account) backupInvalid("account");
+      return {
+        id: id, fingerprint: fingerprint, import_id: impId,
+        txn_date: backupDate(row.txn_date, "transaction date"),
+        description: backupText(row.description, "description", 20000, true),
+        merchant: backupText(row.merchant, "merchant", 20000, true),
+        amount_minor: minor, direction: row.direction, currency: backupCurrency(row.currency),
+        category: backupText(row.category, "category", 120, false),
+        category_locked: backupBool(row.category_locked, "category flag"),
+        reference: backupText(row.reference, "reference", 120, true),
+        account_label: account,
+        is_reimbursable: backupBool(row.is_reimbursable, "reimbursement flag"),
+        is_transfer: backupBool(row.is_transfer, "transfer flag"),
+        transfer_locked: backupBool(row.transfer_locked, "transfer lock"),
+        created_at: backupText(row.created_at, "creation timestamp", 80, false),
+      };
+    });
+    var subStates = backupRows(payload.sub_states, "subscription states").map(function (row) {
+      backupObject(row, "subscription state");
+      var key = backupText(row.merchant_key, "subscription identity", 20000, false);
+      if (!/^(?:inr|usd|eur|gbp)\|.+/.test(key) || stateKeys.has(key)) backupInvalid("subscription identity");
+      if (["active", "ignored", "cancelled"].indexOf(row.status) === -1) backupInvalid("subscription status");
+      stateKeys.add(key);
+      return {merchant_key:key, status:row.status, note:backupText(row.note,"subscription note",240,true), updated_at:backupText(row.updated_at,"subscription timestamp",80,true)};
+    });
+    return {transactions:transactions, imports:imports, sub_states:subStates, currency:backupCurrency(payload.currency)};
+  }
+
+  /* Read all four stores on the same readonly transaction, not four snapshots. */
+  async function backupSnapshot() {
+    var db = await openDb();
+    if (!db) {
+      var st = readFallbackState();
+      return {transactions:st.transactions,imports:st.imports,sub_states:Object.keys(st.subStates).map(function(key){return Object.assign({},st.subStates[key],{merchant_key:key});}),settings:Object.keys(st.settings).map(function(key){return {key:key,value:st.settings[key]};})};
+    }
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction(BACKUP_STORES, "readonly"), result = {};
+      BACKUP_STORES.forEach(function (name) {
+        var req = tx.objectStore(name).getAll();
+        req.onsuccess = function () {result[name] = req.result;};
+      });
+      tx.oncomplete = function(){resolve(result);};
+      tx.onabort = tx.onerror = function(){reject(tx.error || new Error("Backup snapshot could not be read."));};
+    });
+  }
+
+  async function exportBackup() {
+    var source = await backupSnapshot();
+    var setting = source.settings.find(function(row){return row.key === "currency";});
+    var currency = F.normalizeCurrencyCode(setting ? setting.value : "INR");
+    // Legacy unscoped subscription keys belonged to the then-active currency.
+    var states = source.sub_states.filter(function(row){
+      return /^(?:inr|usd|eur|gbp)\|/.test(row.merchant_key) || !source.sub_states.some(function(other){return other.merchant_key === currency.toLowerCase() + "|" + row.merchant_key;});
+    }).map(function(row){
+      return {merchant_key:/^(?:inr|usd|eur|gbp)\|/.test(row.merchant_key)?row.merchant_key:currency.toLowerCase()+"|"+row.merchant_key,status:row.status,note:row.note||"",updated_at:row.updated_at||""};
+    });
+    var payload = validateBackupPayload({transactions:source.transactions.map(serializeTxn),imports:source.imports,sub_states:states,currency:currency});
+    var body = JSON.stringify(payload);
+    var wrapper = JSON.stringify({schema:BACKUP_SCHEMA, payload:payload, sha256:await F.sha256Hex(body)});
+    if (new TextEncoder().encode(wrapper).length > MAX_BACKUP_BYTES) throw new Error("Ledger exceeds the 16 MiB recovery file limit. No data was changed.");
+    return wrapper;
+  }
+
+  async function inspectBackup(text) {
+    if (typeof text !== "string" || new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) backupInvalid("file size");
+    var wrapper;
+    try {wrapper=JSON.parse(text);} catch (_err){backupInvalid("malformed JSON");}
+    backupObject(wrapper,"file");
+    if (wrapper.schema !== BACKUP_SCHEMA || typeof wrapper.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(wrapper.sha256)) backupInvalid("format or checksum");
+    backupObject(wrapper.payload,"payload");
+    if (await F.sha256Hex(JSON.stringify(wrapper.payload)) !== wrapper.sha256) backupInvalid("checksum mismatch");
+    return validateBackupPayload(wrapper.payload);
+  }
+
+  async function restoreBackup(text) {
+    var data = await inspectBackup(text), db = await openDb();
+    var busyMessage = "Restore requires an empty local ledger (including import history and subscription choices). Existing data was not changed.";
+    if (!db) {
+      var st = readFallbackState();
+      if (st.transactions.length || st.imports.length || Object.keys(st.subStates).length) throw new Error(busyMessage);
+      var subStates = Object.create(null);
+      data.sub_states.forEach(function(row){subStates[row.merchant_key]={status:row.status,note:row.note,updated_at:row.updated_at};});
+      st.transactions = data.transactions; st.imports = data.imports; st.subStates = subStates;
+      st.nextTxnId = Math.max(0,...data.transactions.map(function(row){return row.id;}))+1;
+      st.nextImportId = Math.max(0,...data.imports.map(function(row){return row.id;}))+1;
+      st.settings.currency = data.currency;
+      writeFallbackState(st); // one storage operation, quota failure preserves original
+      return data.transactions.length;
+    }
+    return new Promise(function(resolve,reject){
+      var tx = db.transaction(BACKUP_STORES,"readwrite"), pending=3, occupied=false, failure;
+      function fail(error){failure=error;tx.abort();}
+      function checkComplete(){
+        pending -= 1;
+        if(pending) return;
+        if(occupied){fail(new Error(busyMessage));return;}
+        try {
+          data.transactions.forEach(function(row){tx.objectStore("transactions").add(row);});
+          data.imports.forEach(function(row){tx.objectStore("imports").add(row);});
+          data.sub_states.forEach(function(row){tx.objectStore("sub_states").add(row);});
+          tx.objectStore("settings").put({key:"currency",value:data.currency});
+        } catch(err){fail(err);}
+      }
+      ["transactions","imports","sub_states"].forEach(function(name){
+        var req=tx.objectStore(name).count();
+        req.onsuccess=function(){occupied=occupied||req.result>0;checkComplete();};
+      });
+      tx.oncomplete=function(){resolve(data.transactions.length);};
+      tx.onabort=tx.onerror=function(){reject(failure||tx.error||new Error("Recovery transaction aborted; existing data was preserved."));};
+    });
+  }
+
   window.SubGuardStore = {
     loadAllData: loadAllData,
     setCurrency: setCurrency,
@@ -456,5 +648,9 @@
     updateTransaction: updateTransaction,
     clearAllData: clearAllData,
     serializeTxn: serializeTxn,
+    exportBackup: exportBackup,
+    inspectBackup: inspectBackup,
+    restoreBackup: restoreBackup,
+    MAX_BACKUP_BYTES: MAX_BACKUP_BYTES,
   };
 })();
