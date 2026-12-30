@@ -135,3 +135,5 @@ python -B -W error::ResourceWarning -m unittest discover -s tests -v
 ## License
 
 MIT — Copyright (c) 2026 ayushagarwal-code. See [LICENSE](LICENSE).
+
+To check for a new version, use the **Check for updates** link in the app. It opens the official GitHub releases page (no network is required for local work). Browser/PWA updates wait for the user to save work and explicitly activate/reload, or close the app and reopen after activation.

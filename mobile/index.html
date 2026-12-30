@@ -32,7 +32,7 @@
           <h1 class="brand-title">SubGuard</h1>
           <span class="pill pill-emerald"><span class="status-dot dot-emerald" aria-hidden="true"></span>Offline</span>
         </div>
-        <p class="brand-sub">Exact BigInt local ledger · v1.2.3</p>
+        <p class="brand-sub">Exact BigInt local ledger · v1.2.4</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -56,6 +56,10 @@
   </header>
 
   <main class="app-main">
+      <div class="release-update-panel">
+        <a id="official-update-link" href="https://github.com/ayushagarwal-code/SubGuard/releases/latest" target="_blank" rel="noopener noreferrer">Check for updates</a>
+        <button type="button" id="apply-pwa-update" hidden>Update ready — reload when safe</button>
+      </div>
     <!-- TAB 1: OVERVIEW -->
     <section id="panel-overview" class="tab-panel" role="tabpanel" aria-label="Overview">
       <div class="filter-row">
@@ -513,6 +517,7 @@
 
   <script src="./finance.js" defer></script>
   <script src="./store.js" defer></script>
+  <script src="./release-update.js"></script>
   <script src="./app.js" defer></script>
   <script src="./guide.js" defer></script>
 </body>

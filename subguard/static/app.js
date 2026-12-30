@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard v1.2.3 — Editorial Fintech UI, zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
+/* SubGuard v1.2.4 — Editorial Fintech UI, zero inline styles, no raw HTML injection, CSRF-protected offline UI. */
 
 (function () {
   const SVG_NS = "http://www.w3.org/2000/svg";

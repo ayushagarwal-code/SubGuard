@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.3 — Exact BigInt minor-unit finance engine (zero binary float).
+/* SubGuard Mobile v1.2.4 — Exact BigInt minor-unit finance engine (zero binary float).
  * Exposes window.SubGuardFinance with pure browser JS accounting, smart CSV parsing,
  * UPI/brand normalization, SHA-256 deduplication, renewals, anomalies, and safe exports.
  */
@@ -1317,19 +1317,32 @@
       if (debits.length === 0 || credits.length === 0) return;
 
       var pairs = [];
-      for (var d = 0; d < debits.length; d += 1) {
-        var di = debits[d];
-        var drAcct = sanitizeAccountLabel(transactions[di].account_label).toLowerCase();
-        var drDay = isoToDayNum(transactions[di].txn_date);
+      const byReferenceDay = new Map(), complementsByDay = new Map();
+      const creditDays = new Map(), creditAccounts = new Map();
+      const append = (map,key,value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
+      for (const ci of credits) {
+        const credit = transactions[ci], day = isoToDayNum(credit.txn_date);
+        if (day === null) continue;
+        creditDays.set(ci, day);
+        creditAccounts.set(ci, sanitizeAccountLabel(credit.account_label).toLowerCase());
+        const reference = String(credit.reference || "").trim().toLowerCase();
+        if (reference) append(byReferenceDay, reference+"|"+day, ci);
+        if (/\bfrom\b/i.test(String(credit.description || ""))) append(complementsByDay, day, ci);
+      }
+      for (const di of debits) {
+        const debit = transactions[di], drDay = isoToDayNum(debit.txn_date);
         if (drDay === null) continue;
-        for (var c = 0; c < credits.length; c += 1) {
-          var ci = credits[c];
-          var crAcct = sanitizeAccountLabel(transactions[ci].account_label).toLowerCase();
-          if (drAcct === crAcct) continue;
-          var crDay = isoToDayNum(transactions[ci].txn_date);
-          if (crDay === null) continue;
-          var gap = Math.abs(crDay - drDay);
-          if (gap <= 2 && hasTransferPairEvidence(transactions[di], transactions[ci])) pairs.push({ gap: gap, di: di, ci: ci });
+        const drAcct = sanitizeAccountLabel(debit.account_label).toLowerCase();
+        const reference = String(debit.reference || "").trim().toLowerCase();
+        const complementary = /\b(?:move|transfer|sweep)\b/i.test(String(debit.description || ""));
+        const candidates = new Set();
+        for (let day=drDay-2; day<=drDay+2; day++) {
+          if (reference) for (const ci of (byReferenceDay.get(reference+"|"+day) || [])) candidates.add(ci);
+          if (complementary) for (const ci of (complementsByDay.get(day) || [])) candidates.add(ci);
+        }
+        for (const ci of candidates) {
+          if (drAcct === creditAccounts.get(ci)) continue;
+          if (hasTransferPairEvidence(debit, transactions[ci])) pairs.push({gap:Math.abs(creditDays.get(ci)-drDay),di,ci});
         }
       }
       pairs.sort(function (a, b) {

@@ -7,6 +7,7 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Mapping, Sequence
@@ -119,23 +120,46 @@ def detect_internal_transfer_indices(
         if not debits or not credits:
             continue
         pairs: list[tuple[int, int, int]] = []
-        for di in debits:
-            dr_acct = sanitize_account_label(str(transactions[di].get("account_label", ""))).lower()
+        # Index by date and corroborating evidence first. A busy ledger with
+        # thousands of equal-value independent payments must not compare every
+        # debit to every credit before discovering different dates/references.
+        by_ref_day: dict[tuple[str, int], list[int]] = defaultdict(list)
+        complements_by_day: dict[int, list[int]] = defaultdict(list)
+        credit_accounts: dict[int, str] = {}
+        credit_dates: dict[int, int] = {}
+        for ci in credits:
+            credit = transactions[ci]
             try:
-                dr_date = _parse_iso(str(transactions[di].get("txn_date", "")))
+                day = _parse_iso(str(credit.get("txn_date", ""))).toordinal()
             except ValueError:
                 continue
-            for ci in credits:
-                cr_acct = sanitize_account_label(str(transactions[ci].get("account_label", ""))).lower()
-                if dr_acct == cr_acct:
+            credit_dates[ci] = day
+            credit_accounts[ci] = sanitize_account_label(str(credit.get("account_label", ""))).lower()
+            ref = str(credit.get("reference") or "").strip().casefold()
+            if ref:
+                by_ref_day[(ref, day)].append(ci)
+            if re.search(r"\bfrom\b", str(credit.get("description") or "").casefold()):
+                complements_by_day[day].append(ci)
+        for di in debits:
+            debit = transactions[di]
+            dr_acct = sanitize_account_label(str(debit.get("account_label", ""))).lower()
+            try:
+                dr_day = _parse_iso(str(debit.get("txn_date", ""))).toordinal()
+            except ValueError:
+                continue
+            dr_ref = str(debit.get("reference") or "").strip().casefold()
+            complementary = re.search(r"\b(?:move|transfer|sweep)\b", str(debit.get("description") or "").casefold())
+            candidates: set[int] = set()
+            for day in range(dr_day - max_days, dr_day + max_days + 1):
+                if dr_ref:
+                    candidates.update(by_ref_day.get((dr_ref, day), ()))
+                if complementary:
+                    candidates.update(complements_by_day.get(day, ()))
+            for ci in candidates:
+                if dr_acct == credit_accounts[ci]:
                     continue
-                try:
-                    cr_date = _parse_iso(str(transactions[ci].get("txn_date", "")))
-                except ValueError:
-                    continue
-                gap = abs((cr_date - dr_date).days)
-                if gap <= max_days and has_transfer_pair_evidence(transactions[di], transactions[ci]):
-                    pairs.append((gap, di, ci))
+                if has_transfer_pair_evidence(debit, transactions[ci]):
+                    pairs.append((abs(credit_dates[ci] - dr_day), di, ci))
         pairs.sort()
         used_d: set[int] = set()
         used_c: set[int] = set()

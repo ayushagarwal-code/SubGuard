@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard v1.2.3 — Same-origin CSP-strict theme loader (zero FOUC, zero inline JS). */
+/* SubGuard v1.2.4 — Same-origin CSP-strict theme loader (zero FOUC, zero inline JS). */
 
 (function () {
   var STORAGE_KEY = "subguard-theme";

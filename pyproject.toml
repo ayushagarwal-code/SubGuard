@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "subguard"
-version = "1.2.3"
+version = "1.2.4"
 description = "100% offline bank/UPI expense, duplicate-charge, and subscription tracker"
 readme = "README.md"
 license = { text = "MIT" }

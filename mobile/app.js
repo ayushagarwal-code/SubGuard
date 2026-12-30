@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.3 — Strict-CSP offline UI controller.
+/* SubGuard Mobile v1.2.4 — Strict-CSP offline UI controller.
  * ZERO innerHTML, ZERO inline style=, ZERO .style., ZERO external requests.
  */
 
@@ -1031,7 +1031,7 @@
 
     if ("serviceWorker" in navigator) {
       try {
-        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
+        navigator.serviceWorker.register("./sw.js", { scope: "./" }).then(window.observeReleaseUpdate).catch(function () {});
       } catch (_err) {
         /* Ignore SW registration errors on restricted hosts */
       }
@@ -1175,7 +1175,7 @@
     bindEvents();
     registerServiceWorker();
     reloadFromStore().catch(function () {
-      showToast("Initialized with empty offline store");
+      showToast("Local storage could not be read; existing data preserved. Do not clear app data.");
     });
   });
 })();
