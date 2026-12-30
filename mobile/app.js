@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.2 — Strict-CSP offline UI controller.
+/* SubGuard Mobile v1.2.3 — Strict-CSP offline UI controller.
  * ZERO innerHTML, ZERO inline style=, ZERO .style., ZERO external requests.
  */
 

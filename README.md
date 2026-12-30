@@ -96,7 +96,7 @@ Override the local SQLite location via `--data-dir <path>` or the `SUBGUARD_HOME
 
 ## Mobile (Android APK & iPhone PWA)
 
-SubGuard ships with a **100% offline mobile app** inside [`mobile/`](mobile/) — available as both an installable **Android APK** (Capacitor 6.2.0) and an **iPhone / Android PWA** powered by exact `BigInt` minor-unit accounting and IndexedDB local storage (with `localStorage` fallback).
+SubGuard ships with a **100% offline mobile app** inside [`mobile/`](mobile/) — available as both an installable **Android APK** (Capacitor 6.2.4) and an **iPhone / Android PWA** powered by exact `BigInt` minor-unit accounting and IndexedDB local storage (with `localStorage` fallback).
 
 ![SubGuard Mobile Dashboard](docs/mobile-screenshot.png)
 

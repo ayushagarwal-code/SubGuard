@@ -4,6 +4,11 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.3] - 2026-12-30
+
+### Fixed
+- Serialize migrations and statement import transactions, reject invalid rows rather than hiding them as duplicates, protect local database permissions, and make mobile duplicate import and fallback writes transactional and observable.
+
 ## [1.2.2] - 2026-12-29
 
 ### Fixed

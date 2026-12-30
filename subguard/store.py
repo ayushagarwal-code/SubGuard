@@ -128,9 +128,14 @@ class SubGuardStore:
             if data_dir
             else default_data_dir()
         )
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db_path = self.data_dir / "subguard.sqlite3"
         self._init_schema()
+        if os.name != "nt":
+            try:
+                self.db_path.chmod(0o600)
+            except OSError:
+                pass
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -221,6 +226,7 @@ class SubGuardStore:
                 );
                 """
             )
+            conn.execute("BEGIN IMMEDIATE")
             self._migrate_transactions_table(conn)
             self._migrate_budget_currency(conn)
             old_currency = conn.execute("SELECT value FROM settings WHERE key='currency'").fetchone()
@@ -321,6 +327,7 @@ class SubGuardStore:
         now = _utc_now_iso()
 
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             rule_rows = conn.execute(
                 "SELECT merchant_pattern, category, match_type FROM rules"
             ).fetchall()
@@ -369,12 +376,13 @@ class SubGuardStore:
                 is_kw_transfer = 1 if is_self_transfer_narration(draft.merchant, draft.description) else 0
                 ins = conn.execute(
                     """
-                    INSERT OR IGNORE INTO transactions (
+                    INSERT INTO transactions (
                         fingerprint, import_id, txn_date, description, merchant,
                         amount_minor, direction, currency, category, category_locked,
                         reference, account_label, is_reimbursable, is_transfer,
                         transfer_locked, created_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
+                    ON CONFLICT(fingerprint) DO NOTHING
                     """,
                     (
                         fingerprint,
