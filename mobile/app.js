@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.4 — Strict-CSP offline UI controller.
+/* SubGuard Mobile v1.2.5 — Strict-CSP offline UI controller.
  * ZERO innerHTML, ZERO inline style=, ZERO .style., ZERO external requests.
  */
 
@@ -1136,6 +1136,43 @@
       var json = F.exportReportJson(state.report);
       triggerDownload(json, "subguard-report.json", "application/json;charset=utf-8");
       showToast("Exported exact-decimal JSON");
+    });
+
+    /* Recovery snapshots are distinct from analysis exports. */
+    function backupFeedback(message, tone) {
+      var box = byId("backup-feedback");
+      box.className = "strip mt-12 " + tone;
+      box.textContent = message;
+      setHidden(box, false);
+    }
+    byId("btn-export-backup").addEventListener("click", async function () {
+      if (!window.confirm("This recovery backup is unencrypted and contains financial records. Store privately. Export now?")) return;
+      this.disabled = true;
+      try {
+        var backup = await Store.exportBackup();
+        triggerDownload(backup, "subguard-recovery.json", "application/json;charset=utf-8");
+        backupFeedback("Recovery backup exported. Keep it safe for an empty device.", "strip-success");
+      } catch (err) {
+        backupFeedback(err.message || "Could not export recovery backup.", "strip-error");
+      } finally { this.disabled = false; }
+    });
+    byId("btn-pick-backup").addEventListener("click", function () { byId("backup-file-input").click(); });
+    byId("backup-file-input").addEventListener("change", async function () {
+      var file = this.files[0];
+      this.value = "";
+      if (!file) return;
+      var btn = byId("btn-pick-backup"); btn.disabled = true;
+      try {
+        if (file.size > Store.MAX_BACKUP_BYTES) throw new Error("Recovery file exceeds 16 MiB.");
+        var text = await file.text();
+        var preview = await Store.inspectBackup(text);
+        if (!window.confirm("Verified recovery file: " + preview.transactions.length + " transactions, " + preview.imports.length + " imports. Restore only into an empty ledger? Existing data will never be overwritten.")) return;
+        var count = await Store.restoreBackup(text);
+        await reloadFromStore();
+        backupFeedback("Restored " + count + " transactions, including import history and subscription choices.", "strip-success");
+      } catch (err) {
+        backupFeedback(err.message || "Recovery failed; existing data was not changed.", "strip-error");
+      } finally { btn.disabled = false; }
     });
 
     /* Wipe Data modal */

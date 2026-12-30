@@ -32,7 +32,7 @@
           <h1 class="brand-title">SubGuard</h1>
           <span class="pill pill-emerald"><span class="status-dot dot-emerald" aria-hidden="true"></span>Offline</span>
         </div>
-        <p class="brand-sub">Exact BigInt local ledger · v1.2.4</p>
+        <p class="brand-sub">Exact BigInt local ledger · v1.2.5</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -373,7 +373,16 @@
         <button type="button" id="btn-load-demo" class="btn btn-secondary btn-block">Load Demo Data (Alex · Multi-Account)</button>
         <div class="grid-2-btns mt-8">
           <button type="button" id="btn-export-csv" class="btn btn-secondary btn-compact">Export CSV</button>
-          <button type="button" id="btn-export-json" class="btn btn-secondary btn-compact">Export JSON</button>
+          <button type="button" id="btn-export-json" class="btn btn-secondary btn-compact">Export Report JSON</button>
+        </div>
+        <div class="mt-12">
+          <p class="card-sub">Recovery backup (unencrypted JSON): includes transactions, account tags, import history, currency and subscription choices. Store it privately. Restore only on an empty ledger; report CSV/JSON are for analysis, not full recovery.</p>
+          <div class="grid-2-btns mt-8">
+            <button type="button" id="btn-export-backup" class="btn btn-secondary btn-compact">Export Recovery Backup</button>
+            <button type="button" id="btn-pick-backup" class="btn btn-secondary btn-compact">Restore Backup</button>
+            <input type="file" id="backup-file-input" class="sr-only" accept=".json,application/json">
+          </div>
+          <div id="backup-feedback" class="strip strip-info mt-12 is-hidden" role="status"></div>
         </div>
         <div class="mt-12">
           <div class="pref-row">

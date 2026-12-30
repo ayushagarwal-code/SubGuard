@@ -1,6 +1,6 @@
 "use strict";
 
-/* SubGuard Mobile v1.2.4 — Exact BigInt minor-unit finance engine (zero binary float).
+/* SubGuard Mobile v1.2.5 — Exact BigInt minor-unit finance engine (zero binary float).
  * Exposes window.SubGuardFinance with pure browser JS accounting, smart CSV parsing,
  * UPI/brand normalization, SHA-256 deduplication, renewals, anomalies, and safe exports.
  */
