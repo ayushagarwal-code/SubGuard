@@ -25,6 +25,24 @@ class DeepIntegrityStress(unittest.TestCase):
                 c.execute("DELETE FROM transactions WHERE currency='INR'")
             self.assertEqual(store.import_drafts([usd],"usd.csv",currency="USD")["duplicate_rows"],1)
 
+    def test_reference_import_replay_legacy_and_accounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SubGuardStore(tmp)
+            one = TransactionDraft("2026-11-01", "Coffee", "Coffee", 12000, "debit", "INR", reference="TX1")
+            two = replace(one, reference="TX2")
+            self.assertEqual(store.import_drafts([one], "first.csv")["inserted_rows"], 1)
+            # Simulate the old transaction fingerprint while retaining its bank ID.
+            with store._connect() as db:
+                db.execute("UPDATE transactions SET fingerprint=?", (compute_fingerprint(
+                    one.txn_date, one.amount_minor, one.direction, "coffee", 0),))
+            self.assertEqual(store.import_drafts([two], "second.csv")["inserted_rows"], 1)
+            self.assertEqual(store.import_drafts([two, one], "reordered.csv")["duplicate_rows"], 2)
+            self.assertEqual(sum(t["amount_minor"] for t in store.list_transactions()), 24000)
+            self.assertEqual(store.import_drafts([one], "other.csv", account_label="Card")["inserted_rows"], 1)
+            plain = replace(one, reference="", description="Cafe")
+            store.import_drafts([plain], "plain.csv")
+            self.assertEqual(store.import_drafts([plain], "repeat.csv")["unreferenced_duplicates"], 1)
+
     def test_large_equal_amount_ledger_uses_reference_index(self):
         n=2500
         left=[{"txn_date":"2026-01-01","amount_minor":100,"currency":"INR","direction":"debit",

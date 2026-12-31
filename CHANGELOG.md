@@ -4,6 +4,10 @@ All notable changes to SubGuard are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.6] - 2026-12-31
+
+- Preserve distinct bank references across imports, flag uncertain matches and restore offline access on GitHub Pages.
+
 ## [1.2.5] - 2026-12-30
 
 - Added explicit mobile recovery JSON export and checksum-verified, atomic empty-ledger restore, preserving exact currencies, transaction flags, account tags, import history and subscription choices.

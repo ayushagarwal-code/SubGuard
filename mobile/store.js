@@ -243,6 +243,30 @@
     });
   }
 
+  function referenceKey(row) {
+    var ref = String(row.reference || "").trim().slice(0, 120);
+    if (!ref) return "";
+    return JSON.stringify(["reference-v1", row.txn_date, String(row.amount_minor), row.direction,
+      row.currency, F.sanitizeAccountLabel(row.account_label).toLowerCase(), ref,
+      String(row.description || "").trim().toLowerCase().replace(/\s+/g, " ")]);
+  }
+
+  // Include pre-upgrade records, whose stored fingerprints omit the bank ID.
+  function makeMatcher(rows) {
+    var refs = new Set(rows.map(referenceKey).filter(Boolean));
+    var fps = new Map(rows.map(function (r) { return [r.fingerprint, r.currency]; }));
+    return function (item) {
+      var ref = referenceKey(item);
+      if (!ref && ((fps.has(item.fingerprint) && fps.get(item.fingerprint) !== item.currency) ||
+          fps.has(item.alternate_fingerprint))) item.fingerprint = item.alternate_fingerprint;
+      delete item.alternate_fingerprint;
+      if ((ref && refs.has(ref)) || fps.has(item.fingerprint)) return true;
+      if (ref) refs.add(ref);
+      fps.set(item.fingerprint, item.currency);
+      return false;
+    };
+  }
+
   async function importDrafts(drafts, meta) {
     var opts = meta || {};
     var safeName = String(opts.filename || "statement.csv").slice(0, 140);
@@ -260,12 +284,19 @@
       var rowAcct = F.sanitizeAccountLabel(d.account_label || defaultAcct);
       var descNorm = String(d.description || "").trim().toLowerCase().replace(/\s+/g, " ");
       var minor = F.toBigInt(d.amount_minor);
-      var sig = d.txn_date + "|" + minor.toString() + "|" + d.direction + "|" + descNorm + "|" + rowAcct.toLowerCase();
-      var occ = seen.get(sig) || 0;
-      seen.set(sig, occ + 1);
-      var fp = await F.computeFingerprint(d.txn_date, minor, d.direction, d.description, occ, rowAcct);
       var rowCurr = F.normalizeCurrencyCode(d.currency, currency);
-      var alternateFp = await F.sha256Hex("currency-v2|" + fp + "|" + rowCurr);
+      var reference = String(d.reference || "").trim().slice(0, 120);
+      var fp, alternateFp = "";
+      if (reference) {
+        fp = await F.sha256Hex(referenceKey({reference: reference, account_label: rowAcct, description: d.description,
+          amount_minor: minor, txn_date: d.txn_date, direction: d.direction, currency: rowCurr}));
+      } else {
+        var sig = JSON.stringify([d.txn_date, minor.toString(), d.direction, descNorm, rowAcct.toLowerCase(), rowCurr]);
+        var occ = seen.get(sig) || 0;
+        seen.set(sig, occ + 1);
+        fp = await F.computeFingerprint(d.txn_date, minor, d.direction, d.description, occ, rowAcct);
+        alternateFp = await F.sha256Hex("currency-v2|" + fp + "|" + rowCurr);
+      }
       var category = F.categorizeTransaction(d.merchant, d.description, d.direction);
       var isKwTrf = F.isSelfTransferNarration(d.merchant, d.description);
       prepared.push({
@@ -279,7 +310,7 @@
         currency: rowCurr,
         category: category,
         category_locked: false,
-        reference: String(d.reference || "").slice(0, 120),
+        reference: reference,
         account_label: rowAcct,
         is_reimbursable: Boolean(d.is_reimbursable),
         is_transfer: isKwTrf,
@@ -291,20 +322,18 @@
     var db = await openDb();
     if (!db) {
       var st = readFallbackState();
-      var existingFps = new Map(st.transactions.map(function (t) { return [t.fingerprint, t.currency]; }));
+      var duplicate = makeMatcher(st.transactions);
+      var uncertain = 0;
       var impId = st.nextImportId++;
       var ins = 0;
       var dups = 0;
       for (var k = 0; k < prepared.length; k += 1) {
         var p = prepared[k];
-        if ((existingFps.has(p.fingerprint) && existingFps.get(p.fingerprint) !== p.currency) ||
-            existingFps.has(p.alternate_fingerprint)) p.fingerprint = p.alternate_fingerprint;
-        delete p.alternate_fingerprint;
-        if (existingFps.has(p.fingerprint)) {
+        if (duplicate(p)) {
           dups += 1;
+          if (!p.reference) uncertain++;
           continue;
         }
-        existingFps.set(p.fingerprint, p.currency);
         p.id = st.nextTxnId++;
         p.import_id = impId;
         st.transactions.push(p);
@@ -319,6 +348,7 @@
         total_rows: prepared.length,
         inserted_rows: ins,
         duplicate_rows: dups,
+        unreferenced_duplicates: uncertain,
         skipped_rows: skippedRows,
         imported_at: nowIso,
       };
@@ -346,32 +376,31 @@
       };
 
       var existingReq = txnStore.getAll();
-      var existingSet;
+      var isDuplicate;
+      var uncertainCount = 0;
       var inserted = 0;
       var duplicates = 0;
 
       existingReq.onsuccess = function () {
-        existingSet = new Map(existingReq.result.map(function (r) { return [r.fingerprint, r.currency]; }));
+        isDuplicate = makeMatcher(existingReq.result);
         var impReq = impStore.add(impRecord);
         impReq.onsuccess = function () {
         var impId = impReq.result;
         impRecord.id = impId;
         for (var j = 0; j < prepared.length; j += 1) {
           var item = prepared[j];
-          if ((existingSet.has(item.fingerprint) && existingSet.get(item.fingerprint) !== item.currency) ||
-              existingSet.has(item.alternate_fingerprint)) item.fingerprint = item.alternate_fingerprint;
-          delete item.alternate_fingerprint;
-          if (existingSet.has(item.fingerprint)) {
+          if (isDuplicate(item)) {
             duplicates += 1;
+            if (!item.reference) uncertainCount++;
             continue;
           }
-          existingSet.set(item.fingerprint, item.currency);
           item.import_id = impId;
           txnStore.add(item);
           inserted += 1;
         }
         impRecord.inserted_rows = inserted;
         impRecord.duplicate_rows = duplicates;
+        impRecord.unreferenced_duplicates = uncertainCount;
         impStore.put(impRecord);
         };
       };

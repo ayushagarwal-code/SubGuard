@@ -30,12 +30,9 @@ jobs:
 
       - name: Build mobile/www static bundle
         run: |
-          rm -rf mobile/www
-          mkdir -p mobile/www
-          cp mobile/index.html mobile/styles.css mobile/guide.css mobile/guide.js mobile/theme.js mobile/finance.js \
-             mobile/store.js mobile/app.js mobile/manifest.webmanifest mobile/sw.js \
-             mobile/www/
-          cp -r mobile/icons mobile/www/icons
+          node mobile/scripts/copy-www.mjs
+          test -s mobile/www/release-update.js
+          test -s mobile/www/sw.js
           touch mobile/www/.nojekyll
           ls -la mobile/www mobile/www/icons
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -344,43 +345,56 @@ class SubGuardStore:
             )
             import_id = int(cur.lastrowid)
 
-            seen_in_import: Counter[tuple[str, int, str, str, str]] = Counter()
+            # Existing versions stored the reference but did not hash it.
+            # Match these rows as well, without rewriting users' prior imports.
+            referenced = {
+                (r["txn_date"], r["amount_minor"], r["direction"], r["currency"],
+                 r["account_label"].lower(), r["reference"].strip(), _normalize_desc_key(r["description"]))
+                for r in conn.execute(
+                    "SELECT txn_date, amount_minor, direction, currency, account_label, reference, description "
+                    "FROM transactions WHERE reference != ''"
+                )
+            }
+            seen_in_import: Counter[tuple] = Counter()
+            uncertain = 0
             inserted = 0
             duplicates = 0
 
             for draft in drafts:
                 norm_desc = _normalize_desc_key(draft.description)
                 row_acct = sanitize_account_label(draft.account_label or default_acct)
-                sig = (
-                    draft.txn_date,
-                    int(draft.amount_minor),
-                    draft.direction,
-                    norm_desc,
-                    row_acct.lower(),
-                )
-                occ_idx = seen_in_import[sig]
-                seen_in_import[sig] += 1
-                fingerprint = compute_fingerprint(
-                    draft.txn_date,
-                    draft.amount_minor,
-                    draft.direction,
-                    norm_desc,
-                    occ_idx,
-                    account_label=row_acct,
-                )
+                row_curr = normalize_currency_code(draft.currency, fallback=safe_curr)
+                reference = str(draft.reference or "").strip()[:120]
+                sig = (draft.txn_date, int(draft.amount_minor), draft.direction,
+                       row_curr, row_acct.lower())
+                if reference:
+                    # Reference distinguishes otherwise identical purchases. Scope
+                    # by account and charge so refunds and split amounts survive.
+                    key = (*sig, reference, norm_desc)
+                    if key in referenced:
+                        duplicates += 1
+                        continue
+                    referenced.add(key)
+                    payload = json.dumps(["reference-v1", *key], ensure_ascii=False, separators=(",", ":"))
+                    fingerprint = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                else:
+                    # Retain legacy occurrence handling for statements with no IDs.
+                    occurrence_key = (*sig, norm_desc)
+                    occ_idx = seen_in_import[occurrence_key]
+                    seen_in_import[occurrence_key] += 1
+                    fingerprint = compute_fingerprint(
+                        draft.txn_date, draft.amount_minor, draft.direction,
+                        norm_desc, occ_idx, account_label=row_acct,
+                    )
+                    alternate = hashlib.sha256(f"currency-v2|{fingerprint}|{row_curr}".encode("utf-8")).hexdigest()
+                    existing = conn.execute("SELECT currency FROM transactions WHERE fingerprint = ?", (fingerprint,)).fetchone()
+                    if (existing and existing["currency"] != row_curr) or conn.execute(
+                        "SELECT 1 FROM transactions WHERE fingerprint = ?", (alternate,)
+                    ).fetchone():
+                        fingerprint = alternate
                 category = categorize_transaction(
                     draft.merchant, draft.description, draft.direction, custom_rules
                 )
-                row_curr = normalize_currency_code(draft.currency, fallback=safe_curr)
-                # Old fingerprints intentionally remain stable. If an amount/date/description/
-                # account occurrence collides with another currency, keep the legitimate row
-                # under a domain-separated currency fingerprint rather than silently deduping.
-                alternate = hashlib.sha256(f"currency-v2|{fingerprint}|{row_curr}".encode("utf-8")).hexdigest()
-                existing = conn.execute("SELECT currency FROM transactions WHERE fingerprint = ?", (fingerprint,)).fetchone()
-                if (existing and existing["currency"] != row_curr) or conn.execute(
-                    "SELECT 1 FROM transactions WHERE fingerprint = ?", (alternate,)
-                ).fetchone():
-                    fingerprint = alternate
                 is_reimb = 1 if getattr(draft, "is_reimbursable", False) else 0
                 is_kw_transfer = 1 if is_self_transfer_narration(draft.merchant, draft.description) else 0
                 ins = conn.execute(
@@ -403,7 +417,7 @@ class SubGuardStore:
                         draft.direction,
                         row_curr,
                         category,
-                        (draft.reference or "")[:120],
+                        reference,
                         row_acct,
                         is_reimb,
                         is_kw_transfer,
@@ -414,6 +428,8 @@ class SubGuardStore:
                     inserted += 1
                 else:
                     duplicates += 1
+                    if not reference:
+                        uncertain += 1
 
             conn.execute(
                 "UPDATE imports SET inserted_rows = ?, duplicate_rows = ? WHERE id = ?",
@@ -430,6 +446,7 @@ class SubGuardStore:
             "total_rows": len(drafts),
             "inserted_rows": inserted,
             "duplicate_rows": duplicates,
+            "unreferenced_duplicates": uncertain,
             "skipped_rows": int(skipped_rows),
             "auto_transfers_flagged": auto_flagged,
             "imported_at": now,

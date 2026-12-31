@@ -959,6 +959,9 @@
         " duplicate(s) skipped · " +
         String(res.skipped_rows) +
         " ignored.";
+      if (res.unreferenced_duplicates) {
+        msg += " Review " + res.unreferenced_duplicates + " matches without bank IDs against the statement.";
+      }
       showImportFeedback(msg, "strip-success");
       showToast("Imported " + String(res.inserted_rows) + " row(s)");
     } catch (_err) {

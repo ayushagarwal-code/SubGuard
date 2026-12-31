@@ -23,6 +23,14 @@ require("../store.js");
   assert.equal((await SubGuardStore.loadAllData()).transactions.length,1);
   console.log("PASS concurrent IndexedDB import deduplication");
 
+  const first = {...a, description:"Coffee", reference:"TX1"};
+  const second = {...first, reference:"TX2"};
+  assert.equal((await SubGuardStore.importDrafts([first])).inserted_rows,1);
+  assert.equal((await SubGuardStore.importDrafts([second])).inserted_rows,1);
+  assert.equal((await SubGuardStore.importDrafts([second,first])).duplicate_rows,2);
+  assert.equal((await SubGuardStore.importDrafts([{...first,account_label:"Other"}])).inserted_rows,1);
+  assert.equal((await SubGuardStore.importDrafts([a])).unreferenced_duplicates,1);
+
   // Separate statement description for mixed-currency regression.
   const day="2026-02-01";
   const debit={...a,txn_date:day,description:"cross-currency synthetic",currency:"INR"};

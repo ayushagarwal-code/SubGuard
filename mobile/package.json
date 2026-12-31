@@ -1,6 +1,6 @@
 {
   "name": "subguard-mobile",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "private": true,
   "description": "SubGuard 100% offline mobile PWA and Capacitor Android wrapper",
   "scripts": {

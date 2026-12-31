@@ -1310,6 +1310,9 @@
         "Imported " + imp.filename + " into " + imp.account_label + " (" + imp.currency + "): " +
         imp.inserted_rows + " added, " + imp.duplicate_rows + " duplicate(s) skipped, " +
         imp.skipped_rows + " ignored";
+      if (imp.unreferenced_duplicates) {
+        msg += ". Review " + imp.unreferenced_duplicates + " matches without bank IDs against the statement";
+      }
       if (imp.auto_transfers_flagged > 0) {
         msg += ", " + imp.auto_transfers_flagged + " self-transfer(s) detected";
       }

@@ -112,6 +112,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
                 f"inserted={res['inserted_rows']}, duplicates={res['duplicate_rows']}, "
                 f"skipped={res['skipped_rows']}{trf_note}"
             )
+            if res.get("unreferenced_duplicates"):
+                _safe_print(f"[Review] {res['unreferenced_duplicates']} matches lacked bank IDs. Compare with the original statement.")
             for w in parsed.warnings:
                 _safe_print(f"     note: {w}")
     finally:
