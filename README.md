@@ -10,6 +10,8 @@
 
 Drop in your bank CSV or text-based PDF statement and SubGuard runs completely on your own computer to show where your money goes, catch recurring subscriptions and price hikes (>2%), flag accidental double-charges within 48 hours, and warn when spending hits monthly category budgets — using exact `decimal.Decimal` math with zero floating-point drift.
 
+![SubGuard Demo](1798805276069.gif)
+
 ![SubGuard Dashboard](docs/screenshot.png)
 
 ## Key Features
